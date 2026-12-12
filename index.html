@@ -1033,14 +1033,18 @@
     }
 
     const StorageService = {
-      KEY: 'dijuzdan_v1_data',
+      GUEST_DATA_KEY: 'dijuzdan_v1_guest_data',
+      USER_DATA_PREFIX: 'dijuzdan_v1_user_',
       GUEST_KEY: 'dijuzdan_guest_mode',
-      loadLocal() {
+      getKey(userId = null) {
+        return userId ? `${this.USER_DATA_PREFIX}${userId}` : this.GUEST_DATA_KEY;
+      },
+      loadLocal(userId = null) {
         try {
-          const raw = localStorage.getItem(this.KEY);
+          const raw = localStorage.getItem(this.getKey(userId));
           if (!raw) {
             const sample = createSampleData();
-            localStorage.setItem(this.KEY, JSON.stringify(sample));
+            localStorage.setItem(this.getKey(userId), JSON.stringify(sample));
             return sample;
           }
           return normalizeData(JSON.parse(raw));
@@ -1048,8 +1052,12 @@
           return createSampleData();
         }
       },
-      saveLocal(data) {
-        try { localStorage.setItem(this.KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
+      saveLocal(data, userId = null) {
+        try { localStorage.setItem(this.getKey(userId), JSON.stringify(data)); } catch (e) { console.error(e); }
+      },
+      clearUserLocal(userId) {
+        if (!userId) return;
+        try { localStorage.removeItem(this.getKey(userId)); } catch (e) { console.error(e); }
       }
     };
 
@@ -1098,27 +1106,38 @@
       }
     }
 
+    async function flushCloudSave() {
+      if (!sbClient || !appState.user) return;
+      if (appState.saveTimer) {
+        clearTimeout(appState.saveTimer);
+        appState.saveTimer = null;
+      }
+      try {
+        const { error } = await sbClient
+          .from(SUPABASE_TABLE)
+          .upsert({
+            user_id: appState.user.id,
+            data: appState.data,
+            updated_at: new Date().toISOString()
+          }, { onConflict: 'user_id' });
+        appState.syncStatus = error ? 'offline' : 'synced';
+      } catch {
+        appState.syncStatus = 'offline';
+      }
+      updateSyncBadge();
+    }
+
     function persist() {
-      StorageService.saveLocal(appState.data);
+      const userId = appState.user ? appState.user.id : null;
+      StorageService.saveLocal(appState.data, userId);
       if (sbClient && appState.user) {
         appState.syncStatus = 'syncing';
         appState.lastLocalWriteTs = Date.now();
         updateSyncBadge();
         clearTimeout(appState.saveTimer);
-        appState.saveTimer = setTimeout(async () => {
-          try {
-            const { error } = await sbClient
-              .from(SUPABASE_TABLE)
-              .upsert({
-                user_id: appState.user.id,
-                data: appState.data,
-                updated_at: new Date().toISOString()
-              }, { onConflict: 'user_id' });
-            appState.syncStatus = error ? 'offline' : 'synced';
-          } catch {
-            appState.syncStatus = 'offline';
-          }
-          updateSyncBadge();
+        appState.saveTimer = setTimeout(() => {
+          appState.saveTimer = null;
+          flushCloudSave();
         }, 450);
       }
     }
@@ -1136,17 +1155,25 @@
 
         if (!error && row && row.data && Object.keys(row.data).length > 0) {
           appState.data = normalizeData(row.data);
-          StorageService.saveLocal(appState.data);
+          StorageService.saveLocal(appState.data, user.id);
         } else if (!error) {
-          // İlk bulut girişinde mevcut veriyi buluta yaz
+          // İlk bulut girişinde mevcut yerel misafir verisini bu hesaba aktar
+          StorageService.saveLocal(appState.data, user.id);
           await sbClient.from(SUPABASE_TABLE).upsert({
             user_id: user.id,
             data: appState.data,
             updated_at: new Date().toISOString()
           }, { onConflict: 'user_id' });
+        } else {
+          const cached = localStorage.getItem(StorageService.getKey(user.id));
+          if (cached) appState.data = normalizeData(JSON.parse(cached));
         }
         appState.syncStatus = error ? 'offline' : 'synced';
       } catch {
+        const cached = localStorage.getItem(StorageService.getKey(user.id));
+        if (cached) {
+          try { appState.data = normalizeData(JSON.parse(cached)); } catch {}
+        }
         appState.syncStatus = 'offline';
       }
       applyTheme();
@@ -1171,7 +1198,7 @@
           if (Date.now() - appState.lastLocalWriteTs < 1500) return;
           if (payload.new && payload.new.data && Object.keys(payload.new.data).length > 0) {
             appState.data = normalizeData(payload.new.data);
-            StorageService.saveLocal(appState.data);
+            StorageService.saveLocal(appState.data, user.id);
             applyTheme();
             renderApp();
             showToast('Başka cihazdan gelen güncelleme eşitlendi.', 'info');
@@ -1345,11 +1372,19 @@
       appState.isGuest = true;
       appState.user = null;
       appState.syncStatus = 'local';
+      appState.data = StorageService.loadLocal(null);
+      appState.selectedCardId = null;
       localStorage.setItem(StorageService.GUEST_KEY, '1');
+      applyTheme();
       showAppShell();
     }
 
     async function signOutUser() {
+      const prevUserId = appState.user ? appState.user.id : null;
+      // Çıkış yapmadan hemen önce bekleyen son değişikliği buluta kaydet
+      if (appState.saveTimer && appState.user) {
+        await flushCloudSave();
+      }
       if (sbClient) {
         if (appState.realtimeChannel) {
           sbClient.removeChannel(appState.realtimeChannel);
@@ -1357,12 +1392,19 @@
         }
         await sbClient.auth.signOut();
       }
+      // Giriş yapmış hesaba ait yerel önbelleği cihazdan temizle ve misafir alanına dön
+      if (prevUserId) StorageService.clearUserLocal(prevUserId);
+      localStorage.removeItem('dijuzdan_v1_data');
       appState.user = null;
       appState.isGuest = false;
+      appState.syncStatus = 'local';
+      appState.selectedCardId = null;
+      appState.data = StorageService.loadLocal(null);
       localStorage.removeItem(StorageService.GUEST_KEY);
+      applyTheme();
       closeModal();
       showAuthScreen('login');
-      showToast('Oturum kapatıldı.', 'info');
+      showToast('Oturum kapatıldı ve hesap verileri bu cihazdan temizlendi.', 'info');
     }
 
     function openAccountModal() {
