@@ -1074,6 +1074,9 @@
       data: StorageService.loadLocal(),
       user: null,
       isGuest: false,
+      isLoadingCloud: false,
+      lastSyncError: null,
+      lastErrorToastTs: 0,
       authMode: 'login', // 'login' | 'register' | 'reset'
       syncStatus: 'local', // 'local' | 'syncing' | 'synced' | 'offline'
       realtimeChannel: null,
@@ -1106,14 +1109,14 @@
       if (appState.syncStatus === 'syncing') {
         btn.innerHTML = `<span class="w-2 h-2 rounded-full animate-pulse" style="background: var(--accent-amber)"></span><span class="hidden sm:inline">Eşitleniyor...</span>`;
       } else if (appState.syncStatus === 'offline') {
-        btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--accent-danger)"></span><span class="hidden sm:inline">Çevrimdışı</span>`;
+        btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--accent-danger)"></span><span class="hidden sm:inline">Eşitleme Hatası</span>`;
       } else {
         btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--accent-emerald)"></span><span class="hidden sm:inline">Bulut Aktif</span>`;
       }
     }
 
-    async function flushCloudSave() {
-      if (!sbClient || !appState.user) return;
+    async function flushCloudSave(showFeedback = false) {
+      if (!sbClient || !appState.user || appState.isGuest || appState.isLoadingCloud) return false;
       if (appState.saveTimer) {
         clearTimeout(appState.saveTimer);
         appState.saveTimer = null;
@@ -1126,32 +1129,67 @@
             data: appState.data,
             updated_at: new Date().toISOString()
           }, { onConflict: 'user_id' });
-        appState.syncStatus = error ? 'offline' : 'synced';
-      } catch {
+
+        if (error) {
+          appState.syncStatus = 'offline';
+          appState.lastSyncError = error.message || 'Bulut veritabanına yazılamadı.';
+          updateSyncBadge();
+          if (showFeedback || Date.now() - appState.lastErrorToastTs > 8000) {
+            appState.lastErrorToastTs = Date.now();
+            showToast(`Bulut kayıt hatası: ${appState.lastSyncError}`, 'warning');
+          }
+          return false;
+        }
+        appState.syncStatus = 'synced';
+        appState.lastSyncError = null;
+        updateSyncBadge();
+        if (showFeedback) showToast('Veriler buluta başarıyla eşitlendi.');
+        return true;
+      } catch (err) {
         appState.syncStatus = 'offline';
+        appState.lastSyncError = err?.message || 'Sunucuya bağlanılamadı.';
+        updateSyncBadge();
+        if (showFeedback || Date.now() - appState.lastErrorToastTs > 8000) {
+          appState.lastErrorToastTs = Date.now();
+          showToast(`Bulut bağlantı hatası: ${appState.lastSyncError}`, 'warning');
+        }
+        return false;
       }
-      updateSyncBadge();
     }
 
     function persist() {
+      if (appState.isLoadingCloud) return;
       const userId = appState.user ? appState.user.id : null;
       StorageService.saveLocal(appState.data, userId);
-      if (sbClient && appState.user) {
+      if (sbClient && appState.user && !appState.isGuest) {
         appState.syncStatus = 'syncing';
         appState.lastLocalWriteTs = Date.now();
         updateSyncBadge();
         clearTimeout(appState.saveTimer);
         appState.saveTimer = setTimeout(() => {
           appState.saveTimer = null;
-          flushCloudSave();
+          flushCloudSave(false);
         }, 450);
       }
     }
 
     async function loadCloudDataForUser(user) {
-      if (!sbClient || !user) return;
+      if (!sbClient || !user) return { ok: false, error: 'Supabase istemcisi hazır değil.' };
+      appState.isLoadingCloud = true;
       appState.syncStatus = 'syncing';
+      appState.lastSyncError = null;
+      if (appState.saveTimer) {
+        clearTimeout(appState.saveTimer);
+        appState.saveTimer = null;
+      }
       updateSyncBadge();
+
+      // Yerel (misafir) verinin bellekte kalarak hesaba sızmasını kesin olarak engelle
+      const cachedRaw = localStorage.getItem(StorageService.getKey(user.id));
+      let fallbackUserData = createSampleData();
+      if (cachedRaw) {
+        try { fallbackUserData = normalizeData(JSON.parse(cachedRaw)); } catch {}
+      }
 
       try {
         const { data: row, error } = await sbClient
@@ -1161,34 +1199,45 @@
           .maybeSingle();
 
         if (!error && row && row.data && Object.keys(row.data).length > 0) {
-          // Kayıtlı hesap: Yalnızca buluttaki kendi verisi yüklenir, yerel verilerle asla karışmaz
+          // Kayıtlı hesap: Yalnızca buluttaki kendi verisi yüklenir
           appState.data = normalizeData(row.data);
           StorageService.saveLocal(appState.data, user.id);
+          appState.syncStatus = 'synced';
+          appState.lastSyncError = null;
         } else if (!error) {
-          // İlk kez açılan yeni bulut hesabı: Yerel veriyi kopyalamadan temiz başlangıç oluşturur
+          // İlk kez açılan yeni bulut hesabı: Temiz başlangıç oluştur ve buluta yaz
           appState.data = createSampleData();
           StorageService.saveLocal(appState.data, user.id);
-          await sbClient.from(SUPABASE_TABLE).upsert({
+          const { error: upsertErr } = await sbClient.from(SUPABASE_TABLE).upsert({
             user_id: user.id,
             data: appState.data,
             updated_at: new Date().toISOString()
           }, { onConflict: 'user_id' });
+          if (upsertErr) {
+            appState.syncStatus = 'offline';
+            appState.lastSyncError = upsertErr.message || 'İlk bulut kaydı oluşturulamadı.';
+          } else {
+            appState.syncStatus = 'synced';
+            appState.lastSyncError = null;
+          }
         } else {
-          // Bağlantı/sorgu hatası varsa bulutu ezmeden sadece bu kullanıcının yerel önbelleğini kullan
-          const cached = localStorage.getItem(StorageService.getKey(user.id));
-          if (cached) appState.data = normalizeData(JSON.parse(cached));
+          // Bulut okuma hatasında asla yerel misafir verisini bırakma; sadece kullanıcının kendi önbelleğini/başlangıcını yükle
+          appState.data = fallbackUserData;
+          appState.syncStatus = 'offline';
+          appState.lastSyncError = error.message || 'Bulut verisi okunamadı.';
         }
-        appState.syncStatus = error ? 'offline' : 'synced';
-      } catch {
-        const cached = localStorage.getItem(StorageService.getKey(user.id));
-        if (cached) {
-          try { appState.data = normalizeData(JSON.parse(cached)); } catch {}
-        }
+      } catch (err) {
+        appState.data = fallbackUserData;
         appState.syncStatus = 'offline';
+        appState.lastSyncError = err?.message || 'Buluta bağlanılamadı.';
+      } finally {
+        appState.isLoadingCloud = false;
       }
+
       applyTheme();
       subscribeRealtime(user);
       updateSyncBadge();
+      return { ok: !appState.lastSyncError, error: appState.lastSyncError };
     }
 
     function subscribeRealtime(user) {
@@ -1432,9 +1481,13 @@
             appState.user = data.user;
             appState.isGuest = false;
             localStorage.removeItem(StorageService.GUEST_KEY);
-            await loadCloudDataForUser(data.user);
+            const syncRes = await loadCloudDataForUser(data.user);
             showAppShell();
-            showToast('Hesabın oluşturuldu ve bulut eşitleme başlatıldı.');
+            if (syncRes.ok) {
+              showToast('Hesabın oluşturuldu ve bulut eşitleme başlatıldı.');
+            } else {
+              showToast(`Hesap açıldı ama bulut tablosu hatası var: ${syncRes.error}`, 'warning');
+            }
           } else {
             setMsg('Kayıt başarılı! Lütfen e-posta adresindeki doğrulama linkine tıklayıp giriş yap.', false);
           }
@@ -1448,9 +1501,13 @@
           appState.user = data.user;
           appState.isGuest = false;
           localStorage.removeItem(StorageService.GUEST_KEY);
-          await loadCloudDataForUser(data.user);
+          const syncRes = await loadCloudDataForUser(data.user);
           showAppShell();
-          showToast('Hoş geldin! Verilerin eşitlendi.');
+          if (syncRes.ok) {
+            showToast('Hoş geldin! Verilerin buluttan yüklendi.');
+          } else {
+            showToast(`Bulut verisine erişilemedi: ${syncRes.error}`, 'warning');
+          }
         }
       } catch (err) {
         setMsg(translateAuthError(err));
@@ -1460,9 +1517,14 @@
     }
 
     function continueLocalGuest() {
+      if (appState.saveTimer) {
+        clearTimeout(appState.saveTimer);
+        appState.saveTimer = null;
+      }
       appState.isGuest = true;
       appState.user = null;
       appState.syncStatus = 'local';
+      appState.lastSyncError = null;
       appState.data = StorageService.loadLocal(null);
       appState.selectedCardId = null;
       localStorage.setItem(StorageService.GUEST_KEY, '1');
@@ -1472,19 +1534,29 @@
 
     async function signOutUser() {
       const prevUserId = appState.user ? appState.user.id : null;
-      // Çıkış yapmadan hemen önce bekleyen son değişikliği buluta kaydet
-      if (appState.saveTimer && appState.user) {
-        await flushCloudSave();
+      let cloudSaved = appState.syncStatus === 'synced' && !appState.saveTimer;
+
+      // Çıkış yapmadan önce bekleyen veya başarısız olmuş değişikliği buluta yazmayı dene
+      if (appState.user && (appState.saveTimer || appState.syncStatus !== 'synced')) {
+        cloudSaved = await flushCloudSave(false);
       }
+
       if (sbClient) {
-        if (appState.realtimeChannel) {
-          sbClient.removeChannel(appState.realtimeChannel);
-          appState.realtimeChannel = null;
+        try {
+          if (appState.realtimeChannel) {
+            sbClient.removeChannel(appState.realtimeChannel);
+            appState.realtimeChannel = null;
+          }
+          await sbClient.auth.signOut();
+        } catch (err) {
+          console.warn('Supabase çıkış uyarısı:', err);
         }
-        await sbClient.auth.signOut();
       }
-      // Giriş yapmış hesaba ait yerel önbelleği cihazdan temizle ve misafir alanına dön
-      if (prevUserId) StorageService.clearUserLocal(prevUserId);
+
+      // Yalnızca buluta güvenle kaydedildiyse kullanıcının yerel önbelleğini temizle; aksi halde veri kaybını önlemek için izole kasada sakla
+      if (prevUserId && cloudSaved) {
+        StorageService.clearUserLocal(prevUserId);
+      }
       localStorage.removeItem('dijuzdan_v1_data');
       appState.user = null;
       appState.isGuest = false;
@@ -1495,12 +1567,24 @@
       applyTheme();
       closeModal();
       showAuthScreen('login');
-      showToast('Oturum kapatıldı ve hesap verileri bu cihazdan temizlendi.', 'info');
+      if (cloudSaved) {
+        showToast('Oturum kapatıldı ve hesap verileri bu cihazdan temizlendi.', 'info');
+      } else {
+        showToast('Bulut eşitleme hatası nedeniyle yerel hesap yedeği korundu. Detay için tekrar giriş yapıp rozete tıkla.', 'warning');
+      }
+    }
+
+    async function manualCloudSync() {
+      if (!appState.user) return;
+      const ok = await flushCloudSave(true);
+      if (ok) closeModal();
+      else openAccountModal();
     }
 
     function openAccountModal() {
       const root = document.getElementById('modal-root');
       const user = appState.user;
+      const hasErr = Boolean(appState.lastSyncError);
       root.innerHTML = `
         <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div class="w-full max-w-md kf-card p-6 shadow-2xl">
@@ -1512,9 +1596,16 @@
               <div class="p-3.5 rounded-xl kf-subtle space-y-1.5 text-xs mb-4">
                 <div class="kf-text-muted">Bağlı Hesap</div>
                 <div class="font-semibold text-sm">${escapeHTML(user.email)}</div>
-                <div class="kf-text-emerald font-medium">Canlı PC ↔ Telefon Senkronizasyonu Aktif</div>
+                ${hasErr ? `
+                  <div class="kf-text-danger font-semibold mt-1">Bulut Eşitleme Hatası</div>
+                  <div class="p-2 rounded-lg kf-badge-danger font-mono-num text-[11px] break-all">${escapeHTML(appState.lastSyncError)}</div>
+                  <p class="text-[11px] kf-text-muted pt-1">Supabase SQL Editor'de <strong>dijuzdan_data</strong> tablosunun ve RLS izninin kurulu olduğundan emin ol.</p>
+                ` : `
+                  <div class="kf-text-emerald font-medium">Canlı PC ↔ Telefon Senkronizasyonu Aktif</div>
+                `}
               </div>
-              <div class="flex justify-end gap-2">
+              <div class="flex flex-wrap justify-end gap-2">
+                <button onclick="manualCloudSync()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Şimdi Eşitle / Test Et</button>
                 <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Kapat</button>
                 <button onclick="signOutUser()" class="px-4 py-2 rounded-xl text-xs font-semibold text-white" style="background: var(--accent-danger);">Çıkış Yap</button>
               </div>
