@@ -1040,7 +1040,6 @@
 
     const StorageService = {
       GUEST_DATA_KEY: 'dijuzdan_v1_guest_data',
-      GUEST_DIRTY_KEY: 'dijuzdan_v1_guest_dirty',
       USER_DATA_PREFIX: 'dijuzdan_v1_user_',
       GUEST_KEY: 'dijuzdan_guest_mode',
       getKey(userId = null) {
@@ -1058,27 +1057,6 @@
         } catch {
           return createSampleData();
         }
-      },
-      peekGuestData() {
-        try {
-          const raw = localStorage.getItem(this.GUEST_DATA_KEY);
-          return raw ? normalizeData(JSON.parse(raw)) : null;
-        } catch {
-          return null;
-        }
-      },
-      markGuestDirty() {
-        try { localStorage.setItem(this.GUEST_DIRTY_KEY, '1'); } catch {}
-      },
-      isGuestDirty() {
-        try { return localStorage.getItem(this.GUEST_DIRTY_KEY) === '1'; } catch { return false; }
-      },
-      clearGuestLocal() {
-        try {
-          localStorage.removeItem(this.GUEST_DATA_KEY);
-          localStorage.removeItem(this.GUEST_DIRTY_KEY);
-          localStorage.removeItem(this.GUEST_KEY);
-        } catch (e) { console.error(e); }
       },
       saveLocal(data, userId = null) {
         try { localStorage.setItem(this.getKey(userId), JSON.stringify(data)); } catch (e) { console.error(e); }
@@ -1101,7 +1079,6 @@
       realtimeChannel: null,
       saveTimer: null,
       lastLocalWriteTs: 0,
-      pendingGuestMerge: null,
       activeTab: 'dashboard',
       selectedMonthIndex: 9,
       flowGranularity: 'month',
@@ -1159,9 +1136,6 @@
     function persist() {
       const userId = appState.user ? appState.user.id : null;
       StorageService.saveLocal(appState.data, userId);
-      if (!userId) {
-        StorageService.markGuestDirty();
-      }
       if (sbClient && appState.user) {
         appState.syncStatus = 'syncing';
         appState.lastLocalWriteTs = Date.now();
@@ -1174,49 +1148,10 @@
       }
     }
 
-    function extractCustomGuestPayload(guestData) {
-      if (!guestData) return null;
-      const transactions = (guestData.transactions || []).filter((t) => !t.isSample);
-      const bankAccounts = (guestData.bankAccounts || []).filter((b) => !b.isSample);
-      const creditCards = (guestData.creditCards || []).filter((c) => !c.isSample);
-      const cardExpenses = (guestData.cardExpenses || []).filter((e) => !e.isSample);
-      const investments = (guestData.investments || []).filter((i) => !i.isSample);
-      const currencies = (guestData.currencies || []).filter((c) => !c.isBase && !c.isDefault);
-
-      // Yerelde girilen kart harcamalarının bağlı olduğu kartı da yetim kalmaması için ekle
-      const referencedCardIds = new Set(cardExpenses.map((e) => e.cardId));
-      const extraCards = (guestData.creditCards || []).filter(
-        (c) => referencedCardIds.has(c.id) && !creditCards.some((x) => x.id === c.id)
-      );
-
-      const totalCount =
-        transactions.length +
-        bankAccounts.length +
-        creditCards.length +
-        cardExpenses.length +
-        investments.length +
-        currencies.length;
-
-      if (totalCount === 0) return null;
-      return {
-        transactions,
-        bankAccounts,
-        creditCards: [...creditCards, ...extraCards],
-        cardExpenses,
-        investments,
-        currencies,
-        totalCount
-      };
-    }
-
     async function loadCloudDataForUser(user) {
       if (!sbClient || !user) return;
       appState.syncStatus = 'syncing';
-      appState.pendingGuestMerge = null;
       updateSyncBadge();
-
-      const hadGuestChanges = StorageService.isGuestDirty();
-      const guestSnapshot = hadGuestChanges ? StorageService.peekGuestData() : null;
 
       try {
         const { data: row, error } = await sbClient
@@ -1226,29 +1161,20 @@
           .maybeSingle();
 
         if (!error && row && row.data && Object.keys(row.data).length > 0) {
-          // Mevcut bulut hesabı: Eski kayıtlar %100 korunur
+          // Kayıtlı hesap: Yalnızca buluttaki kendi verisi yüklenir, yerel verilerle asla karışmaz
           appState.data = normalizeData(row.data);
           StorageService.saveLocal(appState.data, user.id);
-
-          // Giriş yapmadan önce yerelde özel veri girildiyse birleştirme seçeneği sun
-          const customGuest = extractCustomGuestPayload(guestSnapshot);
-          if (customGuest) {
-            appState.pendingGuestMerge = customGuest;
-          } else {
-            StorageService.clearGuestLocal();
-          }
         } else if (!error) {
-          // İlk bulut girişi (yeni hesap): Yerel veriyi buluta aktar ve yereli temizle
-          const initialPayload = guestSnapshot || appState.data;
-          appState.data = normalizeData(initialPayload);
+          // İlk kez açılan yeni bulut hesabı: Yerel veriyi kopyalamadan temiz başlangıç oluşturur
+          appState.data = createSampleData();
           StorageService.saveLocal(appState.data, user.id);
           await sbClient.from(SUPABASE_TABLE).upsert({
             user_id: user.id,
             data: appState.data,
             updated_at: new Date().toISOString()
           }, { onConflict: 'user_id' });
-          StorageService.clearGuestLocal();
         } else {
+          // Bağlantı/sorgu hatası varsa bulutu ezmeden sadece bu kullanıcının yerel önbelleğini kullan
           const cached = localStorage.getItem(StorageService.getKey(user.id));
           if (cached) appState.data = normalizeData(JSON.parse(cached));
         }
@@ -1263,95 +1189,6 @@
       applyTheme();
       subscribeRealtime(user);
       updateSyncBadge();
-    }
-
-    function openGuestMergeModal() {
-      const payload = appState.pendingGuestMerge;
-      if (!payload) return;
-      const summaryParts = [];
-      if (payload.transactions.length) summaryParts.push(`${payload.transactions.length} işlem`);
-      if (payload.bankAccounts.length) summaryParts.push(`${payload.bankAccounts.length} banka hesabı`);
-      if (payload.creditCards.length) summaryParts.push(`${payload.creditCards.length} kredi kartı`);
-      if (payload.cardExpenses.length) summaryParts.push(`${payload.cardExpenses.length} kart harcaması`);
-      if (payload.investments.length) summaryParts.push(`${payload.investments.length} yatırım`);
-      if (payload.currencies.length) summaryParts.push(`${payload.currencies.length} özel döviz`);
-
-      const root = document.getElementById('modal-root');
-      root.innerHTML = `
-        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div class="w-full max-w-md kf-card p-6 shadow-2xl">
-            <div class="flex items-center justify-between mb-3">
-              <h3 class="font-bold text-lg">Yerel Modda Kayıtlar Bulundu</h3>
-            </div>
-            <p class="text-xs kf-text-sec leading-relaxed mb-3">
-              Giriş yapmadan önce bu cihazda <strong>${escapeHTML(summaryParts.join(', '))}</strong> girdiğin görünüyor.
-            </p>
-            <div class="p-3 rounded-xl kf-subtle text-xs kf-text-sec mb-5">
-              Hesabındaki eski kayıtların <strong>kesinlikle silinmez veya bozulmaz</strong>. Yerelde girdiğin bu verileri mevcut hesabının üzerine ekleyebilir ya da eklemeden yereli temizleyebilirsin.
-            </div>
-            <div class="flex flex-col gap-2">
-              <button onclick="confirmMergeGuestData()" class="w-full py-2.5 px-4 rounded-xl kf-btn-primary text-xs font-semibold">
-                Hesabımla Birleştir ve Yereli Temizle
-              </button>
-              <button onclick="discardGuestData()" class="w-full py-2.5 px-4 rounded-xl kf-btn-ghost text-xs font-semibold">
-                Birleştirme, Yerel Verileri Temizle
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    async function confirmMergeGuestData() {
-      const p = appState.pendingGuestMerge;
-      if (!p) { closeModal(); return; }
-
-      const existingTxIds = new Set(appState.data.transactions.map((t) => t.id));
-      const newTxs = p.transactions
-        .filter((t) => !existingTxIds.has(t.id))
-        .map((t) => ({ ...t, isSample: false }));
-      appState.data.transactions = [...newTxs, ...appState.data.transactions];
-
-      const existingBankIds = new Set(appState.data.bankAccounts.map((b) => b.id));
-      p.bankAccounts.forEach((b) => {
-        if (!existingBankIds.has(b.id)) appState.data.bankAccounts.push({ ...b, isSample: false });
-      });
-
-      const existingCardIds = new Set(appState.data.creditCards.map((c) => c.id));
-      p.creditCards.forEach((c) => {
-        if (!existingCardIds.has(c.id)) appState.data.creditCards.push({ ...c, isSample: false });
-      });
-
-      const existingCardExpIds = new Set(appState.data.cardExpenses.map((e) => e.id));
-      const newCardExps = p.cardExpenses
-        .filter((e) => !existingCardExpIds.has(e.id))
-        .map((e) => ({ ...e, isSample: false }));
-      appState.data.cardExpenses = [...newCardExps, ...appState.data.cardExpenses];
-
-      const existingInvIds = new Set(appState.data.investments.map((i) => i.id));
-      p.investments.forEach((i) => {
-        if (!existingInvIds.has(i.id)) appState.data.investments.push({ ...i, isSample: false });
-      });
-
-      const existingCurrCodes = new Set(appState.data.currencies.map((c) => c.code));
-      p.currencies.forEach((c) => {
-        if (!existingCurrCodes.has(c.code)) appState.data.currencies.push(c);
-      });
-
-      appState.pendingGuestMerge = null;
-      StorageService.clearGuestLocal();
-      StorageService.saveLocal(appState.data, appState.user?.id || null);
-      closeModal();
-      renderApp();
-      await flushCloudSave();
-      showToast(`${p.totalCount} yerel kayıt hesabınla birleştirildi ve yerel temizlendi.`);
-    }
-
-    function discardGuestData() {
-      appState.pendingGuestMerge = null;
-      StorageService.clearGuestLocal();
-      closeModal();
-      showToast('Yerel veriler temizlendi, mevcut hesabın korundu.', 'info');
     }
 
     function subscribeRealtime(user) {
@@ -1413,9 +1250,6 @@
       document.getElementById('auth-screen').classList.add('hidden');
       document.getElementById('app-shell').classList.remove('hidden');
       renderApp();
-      if (appState.pendingGuestMerge) {
-        openGuestMergeModal();
-      }
     }
 
     function showAuthScreen(mode = 'login') {
@@ -1784,6 +1618,19 @@
         currentMonthGidecekTRY, allPendingGidecekTRY, netKullanilabilirTRY, daysLeft,
         gunlukLimitTRY, yatirimDegerTRY, toplamVarlikTRY
       };
+    }
+
+    // İşlemlerin banka hesabı bakiyesine etkisini uygular (sign: +1 ekle, -1 geri al)
+    function applyTxToBankBalance(tx, sign = 1) {
+      if (!tx || !tx.bankAccountId || tx.status !== 'realized') return;
+      if (tx.kind !== 'income' && tx.kind !== 'expense') return;
+      const bank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
+      if (!bank) return;
+      const amountInBankCurr = tx.currency === bank.currency
+        ? (Number(tx.amount) || 0)
+        : getAmountTRY(tx) / (getCurrencyRate(bank.currency) || 1);
+      const direction = tx.kind === 'income' ? 1 : -1;
+      bank.balance = Math.round((Number(bank.balance || 0) + direction * sign * amountInBankCurr) * 100) / 100;
     }
 
     // =========================================================================
@@ -3155,16 +3002,13 @@
       if (!card || !amount || amount <= 0) return;
 
       const bankId = document.getElementById('pc-bank')?.value || null;
-      if (bankId) {
-        const bank = appState.data.bankAccounts.find((b) => b.id === bankId);
-        if (bank) bank.balance = Math.round((bank.balance - amount) * 100) / 100;
-      }
-
-      appState.data.transactions.unshift({
+      const payTx = {
         id: uid(), kind: 'expense', status: 'realized', title: `${card.name} Ekstre Ödemesi`,
         amount, currency: 'TRY', rateToTRY: 1, date: getTodayISO(), category: 'Kart Ödemesi',
-        bankAccountId: bankId, tags: ['kredi-kartı'], note: 'Kart ekstresi ödendi'
-      });
+        bankAccountId: bankId, paidCardId: card.id, tags: ['kredi-kartı'], note: 'Kart ekstresi ödendi'
+      };
+      appState.data.transactions.unshift(payTx);
+      applyTxToBankBalance(payTx, 1);
 
       card.paidAmount = (Number(card.paidAmount) || 0) + amount;
       persist(); closeModal(); showToast(`${fmtDisplay(amount)} ekstre ödemesi kasadan düşüldü.`); renderApp();
@@ -3234,10 +3078,7 @@
       const tx = appState.data.transactions.find((t) => t.id === id);
       if (!tx) return;
       tx.kind = 'income'; tx.status = 'realized'; tx.date = getTodayISO(); tx.isSample = false;
-      if (tx.bankAccountId) {
-        const b = appState.data.bankAccounts.find((x) => x.id === tx.bankAccountId);
-        if (b) b.balance = Math.round((b.balance + getAmountTRY(tx)) * 100) / 100;
-      }
+      applyTxToBankBalance(tx, 1);
       persist(); showToast(`"${tx.title}" tahsil edildi ve kasaya eklendi.`); renderApp();
     }
 
@@ -3307,10 +3148,7 @@
       const tx = appState.data.transactions.find((t) => t.id === id);
       if (!tx) return;
       tx.kind = 'expense'; tx.status = 'realized'; tx.date = getTodayISO(); tx.isSample = false;
-      if (tx.bankAccountId) {
-        const b = appState.data.bankAccounts.find((x) => x.id === tx.bankAccountId);
-        if (b) b.balance = Math.round((b.balance - getAmountTRY(tx)) * 100) / 100;
-      }
+      applyTxToBankBalance(tx, 1);
       persist(); showToast(`"${tx.title}" ödendi ve kasadan düşüldü.`); renderApp();
     }
 
@@ -3931,31 +3769,33 @@
       if (editId) {
         const idx = appState.data.transactions.findIndex((t) => t.id === editId);
         if (idx !== -1) {
-          appState.data.transactions[idx] = {
-            ...appState.data.transactions[idx],
+          const oldTx = appState.data.transactions[idx];
+          // Önce eski işlemin banka hesabındaki etkisini geri al
+          applyTxToBankBalance(oldTx, -1);
+
+          const updatedTx = {
+            ...oldTx,
             kind, status: kind.startsWith('upcoming') ? 'pending' : 'realized',
             title, amount, currency, rateToTRY, date, category, bankAccountId, tags, note,
             isSample: false,
             certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
-            expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : appState.data.transactions[idx].expenseSubtype
+            expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : oldTx.expenseSubtype
           };
+          appState.data.transactions[idx] = updatedTx;
+          // Sonra yeni işlemin banka hesabındaki etkisini uygula
+          applyTxToBankBalance(updatedTx, 1);
         }
         showToast('İşlem güncellendi.');
       } else {
-        appState.data.transactions.unshift({
+        const newTx = {
           id: uid(), kind, status: kind.startsWith('upcoming') ? 'pending' : 'realized',
           title, amount, currency, rateToTRY, date, category, bankAccountId, tags, note,
           isSample: false,
           certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
           expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : undefined
-        });
-        if (bankAccountId && !kind.startsWith('upcoming')) {
-          const bank = appState.data.bankAccounts.find((b) => b.id === bankAccountId);
-          if (bank) {
-            const delta = kind === 'income' ? amount * rateToTRY : -(amount * rateToTRY);
-            bank.balance = Math.round((bank.balance + delta) * 100) / 100;
-          }
-        }
+        };
+        appState.data.transactions.unshift(newTx);
+        applyTxToBankBalance(newTx, 1);
         showToast('İşlem kaydedildi.');
       }
 
@@ -3963,8 +3803,18 @@
     }
 
     function deleteTx(id) {
+      const tx = appState.data.transactions.find((t) => t.id === id);
+      if (tx) {
+        // Silinen işlem gerçekleşmişse banka hesabındaki tutar etkisini geri al
+        applyTxToBankBalance(tx, -1);
+        // Ekstre ödemesi silindiyse ilgili kartın ödenen tutarını da geri al
+        if (tx.paidCardId) {
+          const card = appState.data.creditCards.find((c) => c.id === tx.paidCardId);
+          if (card) card.paidAmount = Math.max(0, Math.round(((Number(card.paidAmount) || 0) - getAmountTRY(tx)) * 100) / 100);
+        }
+      }
       appState.data.transactions = appState.data.transactions.filter((t) => t.id !== id);
-      persist(); showToast('İşlem silindi.', 'info'); renderApp();
+      persist(); showToast('İşlem silindi ve bakiye güncellendi.', 'info'); renderApp();
     }
 
     // =========================================================================
