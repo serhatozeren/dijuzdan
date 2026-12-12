@@ -1,0 +1,2222 @@
+// =============================================================================
+// DiJüzdan v1.4 — Çekirdek Motoru (core.js)
+// Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
+// Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
+// Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma ve
+// İlk Giriş Karşılama & Gizlilik Turu
+// =============================================================================
+
+let sbClient = null;
+let realtimeChannel = null;
+let cloudSaveTimer = null;
+let lastUndoSnapshot = null;
+let undoExpireTimer = null;
+
+// =============================================================================
+// 1. GÜVENLİ ARİTMETİK ÇÖZÜCÜ (Hücre İçi Hesap Makinesi — eval() KULLANILMAZ)
+// =============================================================================
+function evaluateMathExpression(rawInput) {
+  if (rawInput === null || rawInput === undefined) return null;
+  const cleaned = String(rawInput).replace(/,/g, '.').replace(/\s+/g, '').replace(/^=/, '');
+  if (!cleaned || !/^[0-9+\-*/().]+$/.test(cleaned)) return null;
+
+  const tokens = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    const ch = cleaned[i];
+    if (/[0-9.]/.test(ch)) {
+      let numStr = '';
+      while (i < cleaned.length && /[0-9.]/.test(cleaned[i])) numStr += cleaned[i++];
+      if ((numStr.match(/\./g) || []).length > 1) return null;
+      const val = parseFloat(numStr);
+      if (isNaN(val)) return null;
+      tokens.push({ type: 'num', value: val });
+    } else if ('+-*/()'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+    } else {
+      return null;
+    }
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr() {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (peek() && peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
+      const op = consume().value;
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm() {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (peek() && peek().type === 'op' && (peek().value === '*' || peek().value === '/')) {
+      const op = consume().value;
+      const right = parseFactor();
+      if (right === null) return null;
+      if (op === '/' && right === 0) return null;
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  }
+
+  function parseFactor() {
+    const tok = peek();
+    if (!tok) return null;
+    if (tok.type === 'op' && (tok.value === '+' || tok.value === '-')) {
+      consume();
+      const val = parseFactor();
+      if (val === null) return null;
+      return tok.value === '-' ? -val : val;
+    }
+    if (tok.type === 'op' && tok.value === '(') {
+      consume();
+      const val = parseExpr();
+      if (val === null) return null;
+      if (!peek() || peek().value !== ')') return null;
+      consume();
+      return val;
+    }
+    if (tok.type === 'num') {
+      consume();
+      return tok.value;
+    }
+    return null;
+  }
+
+  const res = parseExpr();
+  if (res === null || pos !== tokens.length || !isFinite(res)) return null;
+  return Math.round(res * 100) / 100;
+}
+
+// =============================================================================
+// 2. GENEL YARDIMCILAR, TARİH & PARA BİRİMİ FORMATLAMA (GİZLİLİK MODLU)
+// =============================================================================
+function uid() {
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function escapeHTML(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getCardGradient(themeId) {
+  const t = CARD_THEMES.find((x) => x.id === themeId) || CARD_THEMES[2];
+  return `linear-gradient(135deg, ${t.c1}, ${t.c2})`;
+}
+
+function toISODate(date) {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getTodayISO() {
+  return toISODate(new Date());
+}
+
+function getMonthKey(iso) {
+  return String(iso || getTodayISO()).slice(0, 7);
+}
+
+function addMonthsISO(iso, monthsToAdd) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const target = new Date(y, m - 1 + monthsToAdd, 1);
+  const maxDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(d, maxDay));
+  return toISODate(target);
+}
+
+function formatDateTR(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d} ${MONTHS_TR[m - 1]} ${y}`;
+}
+
+function formatShortDateTR(iso) {
+  if (!iso) return '';
+  const [, m, d] = iso.split('-').map(Number);
+  return `${d} ${MONTHS_TR[m - 1].slice(0, 3)}`;
+}
+
+function formatMonthKeyTR(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  return `${MONTHS_TR[m - 1]} ${y}`;
+}
+
+function getDaysRemainingInMonth() {
+  const now = new Date();
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  return Math.max(1, lastDay - now.getDate() + 1);
+}
+
+function getDaysUntilDayOfMonth(targetDay) {
+  const now = new Date();
+  const today = now.getDate();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  let targetDate;
+  if (targetDay >= today) {
+    const maxD = new Date(y, m + 1, 0).getDate();
+    targetDate = new Date(y, m, Math.min(targetDay, maxD));
+  } else {
+    const maxD = new Date(y, m + 2, 0).getDate();
+    targetDate = new Date(y, m + 1, Math.min(targetDay, maxD));
+  }
+  const diffMs = targetDate.setHours(0, 0, 0, 0) - new Date(y, m, today).setHours(0, 0, 0, 0);
+  return Math.max(0, Math.round(diffMs / 86400000));
+}
+
+function getStartOfWeek(date) {
+  const d = new Date(date);
+  const day = d.getDay();
+  const diff = (day === 0 ? -6 : 1) - day;
+  d.setDate(d.getDate() + diff);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function getCurrencies() {
+  return appState.data.currencies || [];
+}
+
+function getCurrencyObj(code) {
+  return (
+    getCurrencies().find((c) => c.code === code) || {
+      code: 'TRY',
+      symbol: '₺',
+      name: 'Türk Lirası',
+      rateToTRY: 1,
+      isBase: true
+    }
+  );
+}
+
+function getCurrencySymbol(code) {
+  return getCurrencyObj(code).symbol;
+}
+
+function getCurrencyRate(code) {
+  return Number(getCurrencyObj(code).rateToTRY) || 1;
+}
+
+// Varsayılan + kullanıcının eklediği özel kategorileri birleştirir
+function getCategories(kind = 'expense') {
+  const defaults = kind === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const custom = (appState.data?.customCategories || [])
+    .filter((c) => c.kind === kind)
+    .map((c) => c.name);
+  return Array.from(new Set([...defaults, ...custom]));
+}
+
+// Kategori rengini önce kullanıcının özel seçiminden, yoksa varsayılan paletten döndürür
+function getCategoryColor(name, fallbackIdx = 0) {
+  if (appState.data?.categoryColors?.[name]) return appState.data.categoryColors[name];
+  const custom = (appState.data?.customCategories || []).find((c) => c.name === name);
+  if (custom?.color) return custom.color;
+  return CHART_COLORS[fallbackIdx % CHART_COLORS.length];
+}
+
+function convertFromTRY(amountTRY, targetCode) {
+  if (targetCode === 'TRY') return amountTRY;
+  return amountTRY / getCurrencyRate(targetCode);
+}
+
+function getAmountTRY(tx) {
+  const rate = tx.currency === 'TRY' ? 1 : (tx.rateToTRY || getCurrencyRate(tx.currency) || 1);
+  return (Number(tx.amount) || 0) * rate;
+}
+
+function isPrivacyOn() {
+  return Boolean(appState.data?.settings?.privacyMode);
+}
+
+function formatMoney(amount, currencyCode = 'TRY', ignorePrivacy = false) {
+  const sym = getCurrencySymbol(currencyCode);
+  if (!ignorePrivacy && isPrivacyOn()) return `•••• ${sym}`;
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const formatted = new Intl.NumberFormat('tr-TR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(safe);
+  return `${formatted} ${sym}`;
+}
+
+function fmtDisplay(amountTRY, ignorePrivacy = false) {
+  const target = appState.data?.settings?.displayCurrency || 'TRY';
+  return formatMoney(convertFromTRY(amountTRY, target), target, ignorePrivacy);
+}
+
+// Donut grafik merkezi için sıkışma önleyici akıllı tutar biçimlendirici
+function formatDonutCenter(amountTRY) {
+  const target = appState.data?.settings?.displayCurrency || 'TRY';
+  const sym = getCurrencySymbol(target);
+  if (isPrivacyOn()) return { text: `•••• ${sym}`, sizeClass: 'text-sm' };
+
+  const val = convertFromTRY(amountTRY || 0, target);
+  const abs = Math.abs(val);
+  let text = '';
+  if (abs >= 1_000_000_000) {
+    text = `${(val / 1_000_000_000).toFixed(2).replace('.', ',')} Mr ${sym}`;
+  } else if (abs >= 1_000_000) {
+    text = `${(val / 1_000_000).toFixed(2).replace('.', ',')} Mn ${sym}`;
+  } else {
+    const hasCents = Math.abs(val - Math.round(val)) > 0.005;
+    text = `${new Intl.NumberFormat('tr-TR', {
+      minimumFractionDigits: hasCents ? 2 : 0,
+      maximumFractionDigits: hasCents ? 2 : 0
+    }).format(val)} ${sym}`;
+  }
+  const len = text.length;
+  const sizeClass = len > 13 ? 'text-[11px]' : len > 10 ? 'text-xs' : 'text-sm';
+  return { text, sizeClass };
+}
+
+function buildCurrencyOptionsHTML(selectedCode = 'TRY') {
+  return getCurrencies()
+    .map(
+      (c) =>
+        `<option value="${escapeHTML(c.code)}" ${c.code === selectedCode ? 'selected' : ''}>${escapeHTML(c.code)} (${escapeHTML(c.symbol)})</option>`
+    )
+    .join('');
+}
+
+// =============================================================================
+// 3. GLASSMORPHIC FLOATING TOOLTIP MOTORU
+// =============================================================================
+function showGlassTooltip(event, htmlContent) {
+  const el = document.getElementById('kf-glass-tooltip');
+  if (!el) return;
+  el.innerHTML = htmlContent;
+  el.style.opacity = '1';
+  moveGlassTooltip(event);
+}
+
+function moveGlassTooltip(event) {
+  const el = document.getElementById('kf-glass-tooltip');
+  if (!el || el.style.opacity === '0') return;
+  const pad = 16;
+  const rect = el.getBoundingClientRect();
+  let x = event.clientX + pad;
+  let y = event.clientY - rect.height / 2;
+  if (x + rect.width > window.innerWidth - 12) x = event.clientX - rect.width - pad;
+  if (y < 12) y = 12;
+  if (y + rect.height > window.innerHeight - 12) y = window.innerHeight - rect.height - 12;
+  el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+}
+
+function hideGlassTooltip() {
+  const el = document.getElementById('kf-glass-tooltip');
+  if (!el) return;
+  el.style.opacity = '0';
+}
+
+// =============================================================================
+// 4. ÖRNEK VERİ ÜRETİCİ, NORMALİZASYON & TAM İZOLE DEPOLAMA SERVİSİ
+// =============================================================================
+function createSampleData() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const todayDay = now.getDate();
+
+  const makeDate = (monthOffset, day) => {
+    const target = new Date(y, m + monthOffset, 1);
+    const maxDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    target.setDate(Math.min(day, maxDay));
+    return toISODate(target);
+  };
+  const clampToday = (d) => Math.min(d, Math.max(1, todayDay));
+
+  const currencies = [
+    { code: 'TRY', symbol: '₺', name: 'Türk Lirası', rateToTRY: 1, isBase: true },
+    { code: 'EUR', symbol: '€', name: 'Euro', rateToTRY: 37.5, isDefault: true },
+    { code: 'USD', symbol: '$', name: 'Amerikan Doları', rateToTRY: 35.2, isDefault: true }
+  ];
+
+  const bankZiraat = 'bank-ziraat';
+  const bankEnpara = 'bank-enpara';
+  const bankNakit = 'bank-nakit';
+
+  const bankAccounts = [
+    { id: bankZiraat, name: 'Ziraat Bankası', type: 'Vadesiz TL', balance: 11450, currency: 'TRY', color: '#b94a3e' },
+    { id: bankEnpara, name: 'Enpara', type: 'Günlük Birikim', balance: 8250, currency: 'TRY', color: '#0f766e' },
+    { id: bankNakit, name: 'Nakit Cüzdan', type: 'Eldeki Nakit', balance: 1650, currency: 'TRY', color: '#10b981' }
+  ];
+
+  const cardBonus = 'card-bonus';
+  const cardMax = 'card-max';
+
+  const creditCards = [
+    {
+      id: cardBonus,
+      name: 'Garanti Bonus',
+      bankName: 'Garanti BBVA',
+      theme: 'emerald',
+      limit: 45000,
+      interestRate: 4.25,
+      installmentInterestRate: 3.49,
+      statementDay: 18,
+      dueDay: 28,
+      paidAmount: 0
+    },
+    {
+      id: cardMax,
+      name: 'İş Bankası Maximum',
+      bankName: 'Türkiye İş Bankası',
+      theme: 'midnight',
+      limit: 30000,
+      interestRate: 4.0,
+      installmentInterestRate: 2.95,
+      statementDay: 10,
+      dueDay: 20,
+      paidAmount: 0
+    }
+  ];
+
+  const cardExpenses = [
+    {
+      id: uid(), cardId: cardBonus, title: '27" IPS Monitör', category: 'Teknoloji',
+      date: makeDate(-1, 20), principal: 9000, installments: 3, paidInstallments: 1, interestRate: 2.5,
+      tags: ['teknoloji', 'taksit'], note: 'Vade farklı 3 taksit'
+    },
+    {
+      id: uid(), cardId: cardBonus, title: 'Haftalık Süpermarket', category: 'Market',
+      date: makeDate(0, clampToday(4)), principal: 2350, installments: 1, paidInstallments: 0, interestRate: 0,
+      tags: ['market'], note: 'Tek çekim'
+    },
+    {
+      id: uid(), cardId: cardBonus, title: 'Kışlık Mont', category: 'Giyim & Kişisel',
+      date: makeDate(0, clampToday(6)), principal: 4200, installments: 4, paidInstallments: 0, interestRate: 3.49,
+      tags: ['giyim', 'taksit'], note: '4 taksitli alışveriş'
+    },
+    {
+      id: uid(), cardId: cardMax, title: 'Uçak Bileti (Gidiş-Dönüş)', category: 'Ulaşım',
+      date: makeDate(0, clampToday(3)), principal: 3600, installments: 2, paidInstallments: 0, interestRate: 0,
+      tags: ['seyahat', 'taksit'], note: 'Vade farksız 2 taksit'
+    },
+    {
+      id: uid(), cardId: cardMax, title: 'Spotify & Bulut Depolama', category: 'Faturalar & Abonelik',
+      date: makeDate(0, clampToday(2)), principal: 310, installments: 1, paidInstallments: 0, interestRate: 0,
+      tags: ['abonelik'], note: 'Otomatik ödeme'
+    }
+  ];
+
+  const historicalSeed = [
+    { off: -9, inc: 16500, exp: 13200, cat: 'Barınma / Yurt' },
+    { off: -8, inc: 17800, exp: 14100, cat: 'Market' },
+    { off: -7, inc: 19200, exp: 16800, cat: 'Sosyal & Keyfi' },
+    { off: -6, inc: 18500, exp: 15200, cat: 'Barınma / Yurt' },
+    { off: -5, inc: 20400, exp: 15900, cat: 'Market' },
+    { off: -4, inc: 22400, exp: 24200, cat: 'Sosyal & Keyfi' },
+    { off: -3, inc: 21000, exp: 15900, cat: 'Barınma / Yurt' },
+    { off: -2, inc: 24500, exp: 15450, cat: 'Dışarıda Yemek' }
+  ];
+
+  const transactions = [];
+  historicalSeed.forEach((h) => {
+    transactions.push(
+      { id: uid(), kind: 'income', status: 'realized', title: 'Burs & Ek Gelir', amount: h.inc, currency: 'TRY', rateToTRY: 1, date: makeDate(h.off, 5), category: 'Maaş / Burs', bankAccountId: bankZiraat, tags: ['burs'], note: '' },
+      { id: uid(), kind: 'expense', status: 'realized', title: 'Aylık Harcamalar', amount: h.exp, currency: 'TRY', rateToTRY: 1, date: makeDate(h.off, 14), category: h.cat, bankAccountId: bankEnpara, tags: ['aylık'], note: '' }
+    );
+  });
+
+  transactions.push(
+    { id: uid(), kind: 'income', status: 'realized', title: 'KYK & Vakıf Bursu', amount: 14500, currency: 'TRY', rateToTRY: 1, date: makeDate(-1, 5), category: 'Maaş / Burs', bankAccountId: bankZiraat, tags: ['burs', 'düzenli'], note: '' },
+    { id: uid(), kind: 'income', status: 'realized', title: 'Freelance Arayüz Tasarımı', amount: 300, currency: 'EUR', rateToTRY: 37.5, date: makeDate(-1, 18), category: 'Part-Time / Freelance', bankAccountId: bankEnpara, tags: ['freelance', 'euro'], note: 'Landing page' },
+    { id: uid(), kind: 'expense', status: 'realized', expenseSubtype: 'sabit', title: 'Yurt / Kira Payı', amount: 7500, currency: 'TRY', rateToTRY: 1, date: makeDate(-1, 3), category: 'Barınma / Yurt', bankAccountId: bankZiraat, tags: ['sabit', 'kira'], note: 'Aylık barınma' },
+    { id: uid(), kind: 'expense', status: 'realized', expenseSubtype: 'sabit', title: 'Telefon & İnternet Faturası', amount: 480, currency: 'TRY', rateToTRY: 1, date: makeDate(-1, 12), category: 'Faturalar & Abonelik', bankAccountId: bankZiraat, tags: ['sabit', 'fatura'], note: 'Mobil hat' },
+    { id: uid(), kind: 'expense', status: 'realized', expenseSubtype: 'sabit', title: 'Spor Salonu Üyeliği', amount: 1100, currency: 'TRY', rateToTRY: 1, date: makeDate(-1, 15), category: 'Sağlık', bankAccountId: bankEnpara, tags: ['sabit', 'spor'], note: '' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'Market & Mutfak', amount: 3400, currency: 'TRY', rateToTRY: 1, date: makeDate(-1, 19), category: 'Market', bankAccountId: bankEnpara, tags: ['market'], note: '' },
+
+    { id: uid(), kind: 'income', status: 'realized', title: 'KYK & Vakıf Bursu', amount: 14500, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(2)), category: 'Maaş / Burs', bankAccountId: bankZiraat, tags: ['burs', 'düzenli'], note: 'Bu ayki burs yattı' },
+    { id: uid(), kind: 'income', status: 'realized', title: 'Part-Time Asistanlık', amount: 8500, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(5)), category: 'Part-Time / Freelance', bankAccountId: bankEnpara, tags: ['maaş'], note: 'Üniversite laboratuvar desteği' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'Yemeksepeti & Kahve', amount: 1850, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(3)), category: 'Dışarıda Yemek', bankAccountId: bankEnpara, tags: ['yemek', 'keyfi'], note: '' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'Beşiktaş Arkadaş Yemeği', amount: 2450, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(7)), category: 'Dışarıda Yemek', bankAccountId: bankNakit, tags: ['yemek', 'ortak-harcama'], note: 'Limit aşımı örneği' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'İstanbulkart Aylık Abonman', amount: 420, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(1)), category: 'Ulaşım', bankAccountId: bankZiraat, tags: ['ulaşım'], note: 'Mavi kart' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'Haftalık Market Alışverişi', amount: 2180, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(4)), category: 'Market', bankAccountId: bankEnpara, tags: ['market'], note: '' },
+    { id: uid(), kind: 'expense', status: 'realized', title: 'Konser & Etkinlik', amount: 950, currency: 'TRY', rateToTRY: 1, date: makeDate(0, clampToday(8)), category: 'Sosyal & Keyfi', bankAccountId: bankNakit, tags: ['keyfi'], note: '' },
+
+    { id: uid(), kind: 'upcoming_income', status: 'pending', certainty: 'kesin', title: 'Ortak Yemek Alacağı (Mert)', amount: 1225, currency: 'TRY', rateToTRY: 1, date: makeDate(0, Math.min(28, todayDay + 3)), category: 'Alacak Tahsilatı', bankAccountId: bankEnpara, tags: ['geri-alınacak'], note: 'Yemek payı' },
+    { id: uid(), kind: 'upcoming_income', status: 'pending', certainty: 'kesin', title: 'Web Tasarım 2. Ödeme', amount: 200, currency: 'USD', rateToTRY: 35.2, date: makeDate(0, Math.min(28, todayDay + 6)), category: 'Part-Time / Freelance', bankAccountId: bankEnpara, tags: ['freelance', 'dolar'], note: 'Proje teslimi' },
+    { id: uid(), kind: 'upcoming_income', status: 'pending', certainty: 'muhtemel', title: 'Eski Kulaklık Satışı', amount: 2400, currency: 'TRY', rateToTRY: 1, date: makeDate(0, Math.min(28, todayDay + 10)), category: 'Satış / İkinci El', bankAccountId: bankNakit, tags: ['satış'], note: 'İlanda bekliyor' },
+
+    { id: uid(), kind: 'upcoming_expense', status: 'pending', expenseSubtype: 'tek_seferlik', title: 'Diş Hekimi Kontrolü', amount: 1600, currency: 'TRY', rateToTRY: 1, date: makeDate(0, Math.min(28, todayDay + 5)), category: 'Sağlık', bankAccountId: bankZiraat, tags: ['sağlık'], note: 'Rutin kontrol' }
+  );
+
+  const investments = [
+    { id: uid(), name: 'Gram Altın', type: 'Altın', quantity: 6.5, avgCost: 2850, currentPrice: 3340 },
+    { id: uid(), name: 'Amerikan Doları (USD)', type: 'Döviz', quantity: 450, avgCost: 33.4, currentPrice: 35.2 },
+    { id: uid(), name: 'BIST Teknoloji Fonu (TTE)', type: 'Fon', quantity: 1200, avgCost: 9.8, currentPrice: 11.45 }
+  ];
+
+  const savingsGoals = [
+    {
+      id: uid(),
+      name: 'Acil Durum Fonu',
+      targetAmount: 30000,
+      currentAmount: 12500,
+      color: '#0f766e',
+      deadline: makeDate(6, 1)
+    },
+    {
+      id: uid(),
+      name: 'Yaz Tatili',
+      targetAmount: 20000,
+      currentAmount: 6500,
+      color: '#b87a28',
+      deadline: makeDate(5, 15)
+    }
+  ];
+
+  // Tek dokunuşla Hızlı Ekle şablonları (v1.4)
+  const quickTemplates = [
+    {
+      id: uid(),
+      title: 'Sabah Kahvesi',
+      amount: 120,
+      currency: 'TRY',
+      kind: 'expense',
+      category: 'Dışarıda Yemek',
+      bankAccountId: bankEnpara,
+      tags: ['kahve'],
+      note: ''
+    },
+    {
+      id: uid(),
+      title: 'Öğle Yemeği',
+      amount: 250,
+      currency: 'TRY',
+      kind: 'expense',
+      category: 'Dışarıda Yemek',
+      bankAccountId: bankNakit,
+      tags: ['yemek'],
+      note: ''
+    },
+    {
+      id: uid(),
+      title: 'Akbil / Ulaşım',
+      amount: 420,
+      currency: 'TRY',
+      kind: 'expense',
+      category: 'Ulaşım',
+      bankAccountId: bankZiraat,
+      tags: ['ulaşım'],
+      note: ''
+    }
+  ];
+
+  // Abonelik Merkezi varsayılan örnek abonelikleri (v1.4)
+  const subscriptions = [
+    {
+      id: uid(),
+      name: 'Spotify Premium',
+      amount: 59.99,
+      currency: 'TRY',
+      cycle: 'monthly',
+      billingDay: 10,
+      category: 'Faturalar & Abonelik',
+      active: true
+    },
+    {
+      id: uid(),
+      name: 'YouTube Premium',
+      amount: 79.99,
+      currency: 'TRY',
+      cycle: 'monthly',
+      billingDay: 15,
+      category: 'Faturalar & Abonelik',
+      active: true
+    },
+    {
+      id: uid(),
+      name: 'Spor Salonu Üyeliği',
+      amount: 1100,
+      currency: 'TRY',
+      cycle: 'monthly',
+      billingDay: 1,
+      category: 'Sağlık',
+      active: true
+    }
+  ];
+
+  const categoryLimits = {
+    'Dışarıda Yemek': 4000,
+    'Market': 3500,
+    'Ulaşım': 1200,
+    'Sosyal & Keyfi': 2000,
+    'Eğitim & Kitap': 1500
+  };
+
+  const settings = {
+    displayCurrency: 'TRY',
+    theme: 'cream',
+    startingCashTRY: 6500,
+    showBankAccounts: true,
+    syncCashWithBanks: true,
+    showSavingsGoals: true,
+    ratesUpdatedAt: null,
+    privacyMode: false,
+    isDemoData: true
+  };
+
+  return {
+    currencies,
+    transactions,
+    bankAccounts,
+    creditCards,
+    cardExpenses,
+    investments,
+    savingsGoals,
+    quickTemplates,
+    subscriptions,
+    customCategories: [],
+    categoryColors: {},
+    categoryLimits,
+    settings
+  };
+}
+
+function normalizeData(parsed) {
+  const defaultCurrencies = [
+    { code: 'TRY', symbol: '₺', name: 'Türk Lirası', rateToTRY: 1, isBase: true },
+    { code: 'EUR', symbol: '€', name: 'Euro', rateToTRY: 37.5, isDefault: true },
+    { code: 'USD', symbol: '$', name: 'Amerikan Doları', rateToTRY: 35.2, isDefault: true }
+  ];
+  if (!parsed || typeof parsed !== 'object') return createSampleData();
+  return {
+    currencies: Array.isArray(parsed.currencies) && parsed.currencies.length ? parsed.currencies : defaultCurrencies,
+    transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+    bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
+    creditCards: Array.isArray(parsed.creditCards) ? parsed.creditCards : [],
+    cardExpenses: Array.isArray(parsed.cardExpenses) ? parsed.cardExpenses : [],
+    investments: Array.isArray(parsed.investments) ? parsed.investments : [],
+    savingsGoals: Array.isArray(parsed.savingsGoals) ? parsed.savingsGoals : [],
+    quickTemplates: Array.isArray(parsed.quickTemplates) ? parsed.quickTemplates : [],
+    subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
+    customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+    categoryColors: parsed.categoryColors && typeof parsed.categoryColors === 'object' ? parsed.categoryColors : {},
+    categoryLimits: parsed.categoryLimits || {},
+    settings: {
+      displayCurrency: parsed.settings?.displayCurrency || 'TRY',
+      theme: ['dark', 'cream', 'light'].includes(parsed.settings?.theme) ? parsed.settings.theme : 'cream',
+      startingCashTRY: Number(parsed.settings?.startingCashTRY || 0),
+      showBankAccounts: parsed.settings?.showBankAccounts !== false,
+      syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false,
+      showSavingsGoals: parsed.settings?.showSavingsGoals !== false,
+      ratesUpdatedAt: parsed.settings?.ratesUpdatedAt || null,
+      privacyMode: Boolean(parsed.settings?.privacyMode),
+      isDemoData: Boolean(parsed.settings?.isDemoData)
+    }
+  };
+}
+
+// Misafir (Yerel) depo ile giriş yapmış kullanıcı önbelleği %100 izole tutulur
+const StorageService = {
+  GUEST_KEY: 'dijuzdan_v1_guest_data',
+  userKey(userId) {
+    return `dijuzdan_v1_user_${userId}`;
+  },
+  loadGuest() {
+    try {
+      const raw = localStorage.getItem(this.GUEST_KEY);
+      if (!raw) {
+        const sample = createSampleData();
+        localStorage.setItem(this.GUEST_KEY, JSON.stringify(sample));
+        return sample;
+      }
+      return normalizeData(JSON.parse(raw));
+    } catch {
+      return createSampleData();
+    }
+  },
+  saveGuest(data) {
+    try {
+      localStorage.setItem(this.GUEST_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.error('Yerel kayıt hatası:', e);
+    }
+  },
+  loadUserCache(userId) {
+    try {
+      const raw = localStorage.getItem(this.userKey(userId));
+      return raw ? normalizeData(JSON.parse(raw)) : null;
+    } catch {
+      return null;
+    }
+  },
+  saveUserCache(userId, data) {
+    try {
+      localStorage.setItem(this.userKey(userId), JSON.stringify(data));
+    } catch (e) {
+      console.error('Kullanıcı önbellek hatası:', e);
+    }
+  },
+  clearUserCache(userId) {
+    try {
+      if (userId) localStorage.removeItem(this.userKey(userId));
+    } catch {}
+  }
+};
+
+// =============================================================================
+// 5. MERKEZİ UYGULAMA DURUMU (STATE)
+// =============================================================================
+const appState = {
+  data: StorageService.loadGuest(),
+  activeTab: 'dashboard',
+  selectedMonthIndex: 9,
+  // Günlük Akış filtreleri
+  flowGranularity: 'month',
+  flowCursor: new Date(),
+  flowSelectedDay: null,
+  flowSearch: '',
+  flowTypeFilter: 'all',
+  flowActiveTag: null,
+  // Kredi Kartları
+  selectedCardId: null,
+  cardSubTab: 'expenses',
+  // Simülatör
+  simAmount: '6000',
+  simCurr: 'TRY',
+  simInstallments: 3,
+  simInterest: '0',
+  // Yatırım, Geri Bildirim & Rehber
+  invFormOpen: false,
+  feedbackType: 'Öneri',
+  feedbackRating: 5,
+  helpSearch: '',
+  settingsCatTab: 'expense',
+  ratesLoading: false,
+  // Auth & Senkronizasyon
+  user: null,
+  isGuestMode: false,
+  syncStatus: 'local', // 'local' | 'syncing' | 'synced' | 'offline' | 'error'
+  syncError: '',
+  pendingCloudSync: false,
+  authMode: 'login', // 'login' | 'signup' | 'forgot' | 'recovery'
+  // Mobil PWA
+  deferredInstallPrompt: null,
+  pwaBannerDismissed: sessionStorage.getItem('dijuzdan_pwa_dismissed') === '1'
+};
+
+// =============================================================================
+// 6. GERİ AL (UNDO) MOTORU
+// =============================================================================
+function pushUndoSnapshot() {
+  try {
+    lastUndoSnapshot = JSON.parse(JSON.stringify(appState.data));
+    clearTimeout(undoExpireTimer);
+    undoExpireTimer = setTimeout(() => {
+      lastUndoSnapshot = null;
+    }, 6000);
+  } catch {
+    lastUndoSnapshot = null;
+  }
+}
+
+function undoLastAction() {
+  if (!lastUndoSnapshot) {
+    showToast('Geri alınacak son işlem bulunamadı.', 'info');
+    return;
+  }
+  appState.data = normalizeData(lastUndoSnapshot);
+  lastUndoSnapshot = null;
+  clearTimeout(undoExpireTimer);
+  persist();
+  applyTheme();
+  renderApp();
+  showToast('İşlem geri alındı!');
+}
+
+// =============================================================================
+// 7. BANKA BAKİYESİ & MERKEZİ METRİK HESAPLAYICILAR
+// =============================================================================
+// sign: +1 (işlemi uygula), -1 (işlemi geri al / sil)
+function applyTxToBankBalance(tx, sign = 1) {
+  if (!tx || tx.status !== 'realized') return;
+  const amountTRY = getAmountTRY(tx);
+
+  // Hesaplar Arası Transfer (Virman)
+  if (tx.kind === 'transfer') {
+    const fromBank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
+    const toBank = appState.data.bankAccounts.find((b) => b.id === tx.toBankAccountId);
+    if (fromBank) {
+      const fromDelta = convertFromTRY(amountTRY, fromBank.currency) * -1 * sign;
+      fromBank.balance = Math.round((Number(fromBank.balance) + fromDelta) * 100) / 100;
+    }
+    if (toBank) {
+      const toDelta = convertFromTRY(amountTRY, toBank.currency) * 1 * sign;
+      toBank.balance = Math.round((Number(toBank.balance) + toDelta) * 100) / 100;
+    }
+    return;
+  }
+
+  // Normal Gelir / Gider
+  if (tx.bankAccountId) {
+    const bank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
+    if (bank) {
+      const bankDelta = convertFromTRY(amountTRY, bank.currency) * (tx.kind === 'income' ? 1 : -1) * sign;
+      bank.balance = Math.round((Number(bank.balance) + bankDelta) * 100) / 100;
+    }
+  }
+
+  // Kredi kartı ekstre ödemesi silinirse kartın ödenen tutarını geri al
+  if (sign === -1 && tx.cardPaymentCardId) {
+    const card = appState.data.creditCards.find((c) => c.id === tx.cardPaymentCardId);
+    if (card) {
+      card.paidAmount = Math.max(0, Math.round(((Number(card.paidAmount) || 0) - amountTRY) * 100) / 100);
+    }
+  }
+
+  // Kumbara aktarımı Günlük Akış'tan silinirse ilgili hedefin birikimini geri al
+  if (sign === -1 && tx.goalId && tx.goalDelta) {
+    const goal = (appState.data.savingsGoals || []).find((g) => g.id === tx.goalId);
+    if (goal) {
+      goal.currentAmount = Math.max(0, Math.round(((Number(goal.currentAmount) || 0) - Number(tx.goalDelta)) * 100) / 100);
+    }
+  }
+
+  // Kısmi tahsilat Günlük Akış'tan silinirse ilgili alacağa tutarı geri ekle
+  if (sign === -1 && tx.partialSourceUpcomingId) {
+    const src = appState.data.transactions.find((t) => t.id === tx.partialSourceUpcomingId && t.status === 'pending');
+    if (src) {
+      src.amount = Math.round(((Number(src.amount) || 0) + (Number(tx.amount) || 0)) * 100) / 100;
+    }
+  }
+}
+
+function computeMetrics() {
+  const { transactions, bankAccounts, investments, savingsGoals, settings } = appState.data;
+  const currentMonth = getMonthKey(getTodayISO());
+  let realizedIncomeTRY = 0;
+  let realizedExpenseTRY = 0;
+  let kesinGelecekTRY = 0;
+  let muhtemelGelecekTRY = 0;
+  let currentMonthGidecekTRY = 0;
+  let allPendingGidecekTRY = 0;
+
+  transactions.forEach((tx) => {
+    if (tx.kind === 'transfer') return; // Transferler gelir/gider toplamlarını etkilemez
+    const valTRY = getAmountTRY(tx);
+    const txMonth = getMonthKey(tx.date);
+    if (tx.status === 'realized' && tx.kind === 'income') {
+      realizedIncomeTRY += valTRY;
+    } else if (tx.status === 'realized' && tx.kind === 'expense') {
+      realizedExpenseTRY += valTRY;
+    } else if (tx.status === 'pending' && tx.kind === 'upcoming_income') {
+      if (tx.certainty === 'muhtemel') muhtemelGelecekTRY += valTRY;
+      else kesinGelecekTRY += valTRY;
+    } else if (tx.status === 'pending' && tx.kind === 'upcoming_expense') {
+      allPendingGidecekTRY += valTRY;
+      if (txMonth <= currentMonth) currentMonthGidecekTRY += valTRY;
+    }
+  });
+
+  const banksTotalTRY = bankAccounts.reduce(
+    (sum, b) => sum + (Number(b.balance) || 0) * getCurrencyRate(b.currency),
+    0
+  );
+  const useBankSync = settings.showBankAccounts && settings.syncCashWithBanks && bankAccounts.length > 0;
+  const mevcutKasaTRY = useBankSync
+    ? banksTotalTRY
+    : (settings.startingCashTRY || 0) + realizedIncomeTRY - realizedExpenseTRY;
+
+  const netKullanilabilirTRY = mevcutKasaTRY + kesinGelecekTRY - currentMonthGidecekTRY;
+  const daysLeft = getDaysRemainingInMonth();
+  const gunlukLimitTRY = netKullanilabilirTRY > 0 ? netKullanilabilirTRY / daysLeft : 0;
+  const yatirimDegerTRY = investments.reduce(
+    (s, inv) => s + (Number(inv.quantity) || 0) * (Number(inv.currentPrice) || 0),
+    0
+  );
+  const kumbaraTotalTRY = (savingsGoals || []).reduce(
+    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0),
+    0
+  );
+  const toplamVarlikTRY = mevcutKasaTRY + yatirimDegerTRY + kumbaraTotalTRY;
+
+  return {
+    currentMonth,
+    mevcutKasaTRY,
+    banksTotalTRY,
+    kesinGelecekTRY,
+    muhtemelGelecekTRY,
+    currentMonthGidecekTRY,
+    allPendingGidecekTRY,
+    netKullanilabilirTRY,
+    daysLeft,
+    gunlukLimitTRY,
+    yatirimDegerTRY,
+    kumbaraTotalTRY,
+    toplamVarlikTRY
+  };
+}
+
+// =============================================================================
+// CANLI DÖVİZ KURU GÜNCELLEME (Ücretsiz & Anahtarsız Açık API + Yedek API)
+// =============================================================================
+async function fetchLiveExchangeRates() {
+  if (appState.ratesLoading) return;
+  const nonBase = getCurrencies().filter((c) => !c.isBase);
+  if (nonBase.length === 0) {
+    showToast('Güncellenecek yabancı para birimi bulunamadı.', 'info');
+    return;
+  }
+
+  appState.ratesLoading = true;
+  renderApp();
+
+  try {
+    let ratesFromTRY = null;
+
+    // 1. Birincil kaynak: open.er-api.com (TRY tabanlı 160+ para birimi)
+    try {
+      const res = await fetch('https://open.er-api.com/v6/latest/TRY');
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.rates && typeof json.rates === 'object') {
+          ratesFromTRY = json.rates;
+        }
+      }
+    } catch {}
+
+    // 2. Yedek kaynak: Frankfurter (ECB verisi)
+    if (!ratesFromTRY) {
+      const res2 = await fetch('https://api.frankfurter.app/latest?from=TRY');
+      if (res2.ok) {
+        const json2 = await res2.json();
+        if (json2?.rates && typeof json2.rates === 'object') {
+          ratesFromTRY = json2.rates;
+        }
+      }
+    }
+
+    if (!ratesFromTRY) {
+      throw new Error('Kur servisine ulaşılamadı.');
+    }
+
+    let updatedCount = 0;
+    const missing = [];
+
+    appState.data.currencies.forEach((c) => {
+      if (c.isBase) return;
+      const code = String(c.code || '').toUpperCase();
+      const perTRY = Number(ratesFromTRY[code]);
+      if (perTRY > 0 && Number.isFinite(perTRY)) {
+        c.rateToTRY = Math.round((1 / perTRY) * 100) / 100;
+        updatedCount++;
+      } else {
+        missing.push(code);
+      }
+    });
+
+    if (updatedCount > 0) {
+      appState.data.settings.ratesUpdatedAt = new Date().toISOString();
+      persist();
+      const extraMsg = missing.length ? ` (${missing.join(', ')} bulunamadı)` : '';
+      showToast(`${updatedCount} döviz kuru canlı olarak güncellendi!${extraMsg}`);
+    } else {
+      showToast('Ekli para birimleri için güncel kur bulunamadı.', 'warning');
+    }
+  } catch (err) {
+    console.warn('Canlı kur güncelleme hatası:', err);
+    showToast('Canlı kurlar çekilemedi. İnternet bağlantını kontrol edip tekrar dene.', 'warning');
+  } finally {
+    appState.ratesLoading = false;
+    renderApp();
+  }
+}
+
+// =============================================================================
+// 8. TEMA, NAVİGASYON, GİZLİLİK MODU, TOAST & GÜVENLİ VERİ TEMİZLEME
+// =============================================================================
+function applyTheme() {
+  document.documentElement.setAttribute('data-theme', appState.data.settings.theme || 'cream');
+}
+
+function setTheme(theme) {
+  appState.data.settings.theme = theme;
+  persist();
+  applyTheme();
+  renderApp();
+}
+
+function setDisplayCurrency(code) {
+  appState.data.settings.displayCurrency = code;
+  persist();
+  renderApp();
+}
+
+function togglePrivacyMode() {
+  appState.data.settings.privacyMode = !appState.data.settings.privacyMode;
+  persist();
+  renderApp();
+  showToast(
+    appState.data.settings.privacyMode
+      ? 'Gizlilik Modu açıldı (tutarlar gizlendi).'
+      : 'Gizlilik Modu kapatıldı.',
+    'info'
+  );
+}
+
+function switchTab(tabId) {
+  hideGlassTooltip();
+  appState.activeTab = tabId;
+  renderApp();
+}
+
+function showToast(message, type = 'success', options = {}) {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+
+  const style =
+    type === 'warning'
+      ? 'background-color: var(--accent-amber); color: #fff;'
+      : type === 'info'
+      ? 'background-color: var(--accent-primary); color: #fff;'
+      : 'background-color: var(--accent-emerald); color: #fff;';
+
+  const el = document.createElement('div');
+  el.className =
+    'animate-toast pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl text-sm font-medium max-w-sm';
+  el.style = style;
+
+  const undoBtnHTML = options.allowUndo
+    ? `<button type="button" onclick="undoLastAction(); this.closest('.animate-toast')?.remove();" class="ml-2 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-bold shrink-0 transition-colors">Geri Al</button>`
+    : '';
+
+  el.innerHTML = `
+    <i data-lucide="${type === 'warning' ? 'alert-triangle' : 'check-circle-2'}" class="w-4 h-4 shrink-0"></i>
+    <span class="leading-snug">${escapeHTML(message)}</span>
+    ${undoBtnHTML}
+  `;
+
+  root.appendChild(el);
+  if (window.lucide) lucide.createIcons({ nodes: [el] });
+  setTimeout(() => el.remove(), options.allowUndo ? 5500 : 3400);
+}
+
+function closeModal() {
+  const root = document.getElementById('modal-root');
+  if (root) root.innerHTML = '';
+}
+
+function showConfirmModal({ title, message, confirmText = 'Onayla', onConfirm }) {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+        <h3 class="font-bold text-lg mb-2">${escapeHTML(title)}</h3>
+        <p class="text-sm kf-text-sec mb-6">${escapeHTML(message)}</p>
+        <div class="flex justify-end gap-2">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm font-medium kf-btn-ghost">Vazgeç</button>
+          <button id="confirm-ok-btn" class="px-4 py-2 rounded-xl text-sm font-medium text-white" style="background-color: var(--accent-danger);">${escapeHTML(confirmText)}</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById('confirm-ok-btn').onclick = () => {
+    closeModal();
+    onConfirm();
+  };
+}
+
+// İlk kullanımda demo verileri 1 dokunuşta onay sormadan siler; sonrasında 2 aşamalı güvenlik onayı sorar
+function handleClearDataRequest() {
+  if (appState.data.settings.isDemoData) {
+    executeClearAllData('Demo verileri temizlendi! Artık kendi bütçenle sıfırdan başlayabilirsin.');
+    return;
+  }
+  openClearDataStep1Modal();
+}
+
+function openClearDataStep1Modal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center gap-3">
+          <span class="p-2.5 rounded-xl kf-badge-amber shrink-0"><i data-lucide="alert-triangle" class="w-5 h-5"></i></span>
+          <div>
+            <h3 class="font-bold text-base">Emin misin? (1/2)</h3>
+            <p class="text-xs kf-text-muted">İlk güvenlik onayı</p>
+          </div>
+        </div>
+        <p class="text-sm kf-text-sec leading-relaxed">
+          Devam edersen kayıtlı <strong>tüm verilerin kaybolacak</strong> (işlemler, banka hesapları, kredi kartları, kumbara hedefleri ve yatırımlar).
+        </p>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Vazgeç</button>
+          <button onclick="openClearDataStep2Modal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-white" style="background-color: var(--accent-amber);">Devam Et</button>
+        </div>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+}
+
+function openClearDataStep2Modal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4" style="border-color: var(--accent-danger);">
+        <div class="flex items-center gap-3">
+          <span class="p-2.5 rounded-xl kf-badge-danger shrink-0"><i data-lucide="shield-alert" class="w-5 h-5"></i></span>
+          <div>
+            <h3 class="font-bold text-base kf-text-danger">Son Onay — Emin misin? (2/2)</h3>
+            <p class="text-xs kf-text-muted">Geri dönüşü olmayan işlem</p>
+          </div>
+        </div>
+        <p class="text-sm kf-text-sec leading-relaxed">
+          <strong>Tüm verilerin tamamen silinecek ve bu eylem geri alınamayacak.</strong> Yedek almak istersen önce Ayarlar'dan JSON yedeği indirebilirsin.
+        </p>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal Et</button>
+          <button onclick="closeModal(); executeClearAllData('Tüm verilerin kalıcı olarak silindi ve sıfırlandı.');" class="px-4 py-2 rounded-xl text-xs font-semibold text-white" style="background-color: var(--accent-danger);">Evet, Tümünü Kalıcı Sil</button>
+        </div>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+}
+
+function executeClearAllData(toastText) {
+  appState.data.transactions = [];
+  appState.data.bankAccounts = [];
+  appState.data.creditCards = [];
+  appState.data.cardExpenses = [];
+  appState.data.investments = [];
+  appState.data.savingsGoals = [];
+  appState.data.quickTemplates = [];
+  appState.data.subscriptions = [];
+  appState.data.settings.startingCashTRY = 0;
+  appState.data.settings.isDemoData = false;
+  persist();
+  renderApp();
+  showToast(toastText || 'Tüm veriler temizlendi, sıfırdan başlayabilirsin.');
+}
+
+// =============================================================================
+// 9. MOBİL PWA ("ANA EKRANA EKLE") MOTORU
+// =============================================================================
+function isStandalonePWA() {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function isIOSDevice() {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  appState.deferredInstallPrompt = e;
+  renderMobilePWABar();
+});
+
+window.addEventListener('appinstalled', () => {
+  appState.deferredInstallPrompt = null;
+  renderMobilePWABar();
+  showToast('DiJüzdan ana ekranına eklendi!');
+});
+
+function renderMobilePWABar() {
+  const bar = document.getElementById('mobile-pwa-bar');
+  if (!bar) return;
+  if (isStandalonePWA() || appState.pwaBannerDismissed) {
+    bar.innerHTML = '';
+    return;
+  }
+  bar.innerHTML = `
+    <div class="mx-4 mt-3 p-3 rounded-2xl kf-card flex items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="w-8 h-8 rounded-xl kf-badge-accent flex items-center justify-center shrink-0">
+          <i data-lucide="smartphone" class="w-4 h-4"></i>
+        </span>
+        <div class="min-w-0">
+          <div class="text-xs font-bold truncate">Uygulama Gibi Kullan</div>
+          <div class="text-[11px] kf-text-muted truncate">Tek dokunuşla tam ekran erişim</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="triggerMobilePWAInstall()" class="px-3 py-1.5 rounded-xl kf-btn-primary text-xs font-semibold">Ana Ekrana Ekle</button>
+        <button onclick="dismissMobilePWABar()" class="p-1.5 rounded-lg kf-text-muted hover:opacity-80" title="Kapat">✕</button>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ nodes: [bar] });
+}
+
+function dismissMobilePWABar() {
+  appState.pwaBannerDismissed = true;
+  try {
+    sessionStorage.setItem('dijuzdan_pwa_dismissed', '1');
+  } catch {}
+  renderMobilePWABar();
+}
+
+async function triggerMobilePWAInstall() {
+  if (appState.deferredInstallPrompt) {
+    try {
+      appState.deferredInstallPrompt.prompt();
+      const choice = await appState.deferredInstallPrompt.userChoice;
+      appState.deferredInstallPrompt = null;
+      if (choice?.outcome === 'accepted') {
+        showToast('DiJüzdan ana ekranına ekleniyor...');
+        renderMobilePWABar();
+      }
+      return;
+    } catch {}
+  }
+  openIOSInstallGuideModal();
+}
+
+function openIOSInstallGuideModal() {
+  const ios = isIOSDevice();
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base">Ana Ekrana Nasıl Eklenir?</h3>
+          <button onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
+        </div>
+        ${ios ? `
+          <ol class="space-y-2.5 text-xs kf-text-sec list-decimal pl-4">
+            <li>Bu sayfayı <strong>Safari</strong> tarayıcısında açtığından emin ol.</li>
+            <li>Ekranın en altındaki <strong>Paylaş (□↑)</strong> simgesine dokun.</li>
+            <li>Açılan menüyü aşağı kaydırıp <strong>"Ana Ekrana Ekle"</strong> → <strong>Ekle</strong> de.</li>
+          </ol>
+        ` : `
+          <ol class="space-y-2.5 text-xs kf-text-sec list-decimal pl-4">
+            <li>Tarayıcının sağ üst köşesindeki <strong>üç nokta (⋮)</strong> menüsüne dokun.</li>
+            <li><strong>"Ana ekrana ekle"</strong> veya <strong>"Uygulamayı yükle"</strong> seçeneğini seç.</li>
+            <li>Onayladığında <strong>DiJüzdan</strong> telefonunun ana ekranına uygulama gibi eklenecek.</li>
+          </ol>
+        `}
+        <div class="flex justify-end pt-1">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-xl kf-btn-primary text-xs font-semibold">Anladım</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// =============================================================================
+// 10. SUPABASE BAŞLATMA, HATA ÇEVİRİSİ & BULUT SENKRONİZASYONU
+// =============================================================================
+function isSupabaseConfigured() {
+  return (
+    Boolean(SUPABASE_URL) &&
+    Boolean(SUPABASE_ANON_KEY) &&
+    !SUPABASE_ANON_KEY.includes('BURAYA_SUPABASE') &&
+    typeof window.supabase !== 'undefined'
+  );
+}
+
+function initSupabase() {
+  if (!isSupabaseConfigured()) return null;
+  if (!sbClient) {
+    sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  }
+  return sbClient;
+}
+
+function translateAuthError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  if (msg.includes('invalid login credentials')) {
+    return 'E-posta adresi veya şifre hatalı. Lütfen kontrol edip tekrar dene.';
+  }
+  if (msg.includes('email not confirmed')) {
+    return 'E-posta adresin henüz doğrulanmamış. Gelen kutundaki onay bağlantısına tıkla.';
+  }
+  if (msg.includes('user already registered') || msg.includes('already been registered')) {
+    return 'Bu e-posta adresi zaten kayıtlı. "Giriş Yap" sekmesinden oturum açabilirsin.';
+  }
+  if (msg.includes('password should be at least')) {
+    return 'Şifren en az 6 karakter uzunluğunda olmalı.';
+  }
+  if (msg.includes('rate limit') || msg.includes('too many requests')) {
+    return 'Çok fazla deneme yaptın. Lütfen birkaç dakika bekleyip tekrar dene.';
+  }
+  if (msg.includes('invalid email')) {
+    return 'Lütfen geçerli bir e-posta adresi gir.';
+  }
+  if (msg.includes('new password should be different')) {
+    return 'Yeni şifren eski şifrenle aynı olamaz.';
+  }
+  if (msg.includes('failed to fetch') || msg.includes('network')) {
+    return 'İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.';
+  }
+  return err?.message || 'Bir hata oluştu. Lütfen tekrar dene.';
+}
+
+function persist() {
+  if (appState.user) {
+    StorageService.saveUserCache(appState.user.id, appState.data);
+    scheduleCloudSave();
+  } else {
+    StorageService.saveGuest(appState.data);
+  }
+}
+
+function scheduleCloudSave() {
+  if (!appState.user || !sbClient) return;
+  clearTimeout(cloudSaveTimer);
+  if (!navigator.onLine) {
+    appState.pendingCloudSync = true;
+    appState.syncStatus = 'offline';
+    updateSyncBadge();
+    return;
+  }
+  appState.syncStatus = 'syncing';
+  updateSyncBadge();
+  cloudSaveTimer = setTimeout(() => {
+    saveCloudNow();
+  }, 600);
+}
+
+async function saveCloudNow() {
+  if (!appState.user || !sbClient) return false;
+  clearTimeout(cloudSaveTimer);
+  if (!navigator.onLine) {
+    appState.pendingCloudSync = true;
+    appState.syncStatus = 'offline';
+    updateSyncBadge();
+    return false;
+  }
+  try {
+    appState.syncStatus = 'syncing';
+    updateSyncBadge();
+    const { error } = await sbClient.from(SUPABASE_TABLE).upsert(
+      {
+        user_id: appState.user.id,
+        data: appState.data,
+        updated_at: new Date().toISOString()
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) throw error;
+    appState.pendingCloudSync = false;
+    appState.syncStatus = 'synced';
+    appState.syncError = '';
+    updateSyncBadge();
+    return true;
+  } catch (err) {
+    if (!navigator.onLine) {
+      appState.pendingCloudSync = true;
+      appState.syncStatus = 'offline';
+    } else {
+      appState.syncStatus = 'error';
+      appState.syncError = err?.message || String(err);
+    }
+    updateSyncBadge();
+    return false;
+  }
+}
+
+async function loadCloudDataForUser(user) {
+  if (!user || !sbClient) return;
+
+  // İnternet yoksa doğrudan kullanıcının izole yerel önbelleğinden çevrimdışı aç
+  if (!navigator.onLine) {
+    const cached = StorageService.loadUserCache(user.id);
+    appState.data = cached || createSampleData();
+    appState.syncStatus = 'offline';
+    appState.syncError = '';
+    applyTheme();
+    updateSyncBadge();
+    showToast('Çevrimdışı modda açıldı. İnternet gelince otomatik eşitlenecek.', 'info');
+    return;
+  }
+
+  appState.syncStatus = 'syncing';
+  updateSyncBadge();
+  try {
+    const { data: row, error } = await sbClient
+      .from(SUPABASE_TABLE)
+      .select('data')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (row && row.data && typeof row.data === 'object' && Object.keys(row.data).length > 0) {
+      appState.data = normalizeData(row.data);
+      StorageService.saveUserCache(user.id, appState.data);
+    } else {
+      // Yeni bulut hesabı: misafir verisi ASLA aktarılmaz; temiz örnek veriyle başlar
+      const cached = StorageService.loadUserCache(user.id);
+      appState.data = cached || createSampleData();
+      StorageService.saveUserCache(user.id, appState.data);
+      await saveCloudNow();
+    }
+
+    appState.syncStatus = 'synced';
+    appState.syncError = '';
+  } catch (err) {
+    // Hata durumunda dahi misafir verisine düşülmez; sadece bu kullanıcının izole önbelleği kullanılır
+    const cached = StorageService.loadUserCache(user.id);
+    appState.data = cached || createSampleData();
+    appState.syncStatus = !navigator.onLine ? 'offline' : 'error';
+    appState.syncError = err?.message || String(err);
+    showToast('Bulut eşitleme hatası! Detay için sağ üstteki rozete tıkla.', 'warning');
+  }
+  applyTheme();
+  updateSyncBadge();
+}
+
+function subscribeRealtime(userId) {
+  unsubscribeRealtime();
+  if (!sbClient || !userId) return;
+  try {
+    realtimeChannel = sbClient
+      .channel(`dijuzdan-sync-${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: SUPABASE_TABLE, filter: `user_id=eq.${userId}` },
+        (payload) => {
+          const incoming = payload?.new?.data;
+          if (!incoming || typeof incoming !== 'object') return;
+          if (JSON.stringify(incoming) === JSON.stringify(appState.data)) return;
+          appState.data = normalizeData(incoming);
+          StorageService.saveUserCache(userId, appState.data);
+          applyTheme();
+          renderApp();
+        }
+      )
+      .subscribe();
+  } catch (err) {
+    console.warn('Realtime abonelik uyarısı:', err);
+  }
+}
+
+function unsubscribeRealtime() {
+  if (realtimeChannel && sbClient) {
+    try {
+      sbClient.removeChannel(realtimeChannel);
+    } catch {}
+    realtimeChannel = null;
+  }
+}
+
+function updateSyncBadge() {
+  const btn = document.getElementById('sync-status-btn');
+  if (!btn) return;
+  if (!appState.user) {
+    btn.innerHTML = !navigator.onLine
+      ? `<span class="w-2 h-2 rounded-full" style="background: var(--text-muted);"></span><span class="hidden sm:inline">Çevrimdışı</span>`
+      : `<span class="w-2 h-2 rounded-full" style="background: var(--accent-amber);"></span><span class="hidden sm:inline">Yerel Mod</span>`;
+    return;
+  }
+  if (appState.syncStatus === 'offline' || !navigator.onLine) {
+    btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--text-muted);"></span><span class="hidden sm:inline">Çevrimdışı</span>`;
+  } else if (appState.syncStatus === 'syncing') {
+    btn.innerHTML = `<span class="w-2 h-2 rounded-full animate-pulse" style="background: var(--accent-amber);"></span><span class="hidden sm:inline">Eşitleniyor...</span>`;
+  } else if (appState.syncStatus === 'error') {
+    btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--accent-danger);"></span><span class="hidden sm:inline kf-text-danger font-semibold">Eşitleme Hatası</span>`;
+  } else {
+    btn.innerHTML = `<span class="w-2 h-2 rounded-full" style="background: var(--accent-emerald);"></span><span class="hidden sm:inline">Bulut Aktif</span>`;
+  }
+}
+
+// =============================================================================
+// 11. GİRİŞ / KAYIT / ŞİFRE SIFIRLAMA EKRANI
+// =============================================================================
+function setAuthMode(mode) {
+  appState.authMode = mode;
+  showAuthScreen();
+}
+
+function togglePasswordInput(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  btn.innerHTML = showing
+    ? '<i data-lucide="eye" class="w-4 h-4"></i>'
+    : '<i data-lucide="eye-off" class="w-4 h-4"></i>';
+  if (window.lucide) lucide.createIcons({ nodes: [btn] });
+}
+
+function showAuthScreen() {
+  document.getElementById('boot-loader')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.add('hidden');
+  const root = document.getElementById('auth-screen');
+  if (!root) return;
+  root.classList.remove('hidden');
+
+  const mode = appState.authMode;
+  const configured = isSupabaseConfigured();
+
+  root.innerHTML = `
+    <div class="w-full max-w-md space-y-5">
+      <div class="text-center space-y-2">
+        <div class="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center text-white shadow-lg" style="background: linear-gradient(135deg, var(--accent-primary), var(--accent-emerald));">
+          <i data-lucide="wallet" class="w-7 h-7"></i>
+        </div>
+        <h1 class="text-2xl font-extrabold tracking-tight">DiJüzdan</h1>
+        <p class="text-xs kf-text-muted">PC ve telefonda anlık senkronize kişisel finans yönetimi</p>
+      </div>
+
+      ${!configured ? `
+        <div class="kf-card p-4 text-xs kf-badge-amber space-y-1">
+          <div class="font-bold">Supabase Anahtarı Eksik</div>
+          <div>Bulut üyelik için <code>config.js</code> içindeki <code>SUPABASE_ANON_KEY</code> alanına anahtarını yapıştır. Şimdilik Yerel Modda devam edebilirsin.</div>
+        </div>
+      ` : ''}
+
+      <div class="kf-card p-6 space-y-4">
+        ${mode !== 'recovery' ? `
+          <div class="grid grid-cols-2 p-1 rounded-xl kf-subtle text-xs font-semibold">
+            <button type="button" onclick="setAuthMode('login')" class="py-2 rounded-lg transition-all" style="${mode === 'login' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Giriş Yap</button>
+            <button type="button" onclick="setAuthMode('signup')" class="py-2 rounded-lg transition-all" style="${mode === 'signup' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Kayıt Ol</button>
+          </div>
+        ` : `
+          <div class="space-y-1">
+            <h2 class="font-bold text-base">Yeni Şifreni Belirle</h2>
+            <p class="text-xs kf-text-muted">Hesabın için en az 6 karakterli yeni bir şifre gir.</p>
+          </div>
+        `}
+
+        <div id="auth-alert" class="hidden p-3 rounded-xl text-xs font-medium"></div>
+
+        <form onsubmit="handleAuthSubmit(event)" class="space-y-3.5">
+          ${mode !== 'recovery' ? `
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">E-posta Adresi</label>
+              <input id="auth-email" type="email" required autocomplete="email" placeholder="ornek@mail.com" class="w-full px-3.5 py-2.5 text-sm kf-input" />
+            </div>
+          ` : ''}
+
+          ${mode !== 'forgot' ? `
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">${mode === 'recovery' ? 'Yeni Şifre' : 'Şifre'}</label>
+              <div class="relative">
+                <input id="auth-password" type="password" required minlength="6" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="En az 6 karakter" class="w-full pl-3.5 pr-10 py-2.5 text-sm kf-input" />
+                <button type="button" onclick="togglePasswordInput('auth-password', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 kf-text-muted hover:opacity-80" title="Şifreyi Göster/Gizle">
+                  <i data-lucide="eye" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          ${mode === 'recovery' ? `
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Yeni Şifre (Tekrar)</label>
+              <div class="relative">
+                <input id="auth-password2" type="password" required minlength="6" autocomplete="new-password" placeholder="Şifreyi tekrar gir" class="w-full pl-3.5 pr-10 py-2.5 text-sm kf-input" />
+                <button type="button" onclick="togglePasswordInput('auth-password2', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 kf-text-muted hover:opacity-80" title="Şifreyi Göster/Gizle">
+                  <i data-lucide="eye" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          <button id="auth-submit-btn" type="submit" ${!configured ? 'disabled' : ''} class="w-full py-2.5 rounded-xl kf-btn-primary text-sm font-semibold">
+            ${mode === 'login' ? 'Giriş Yap' : mode === 'signup' ? 'Ücretsiz Hesap Oluştur' : mode === 'forgot' ? 'Sıfırlama Bağlantısı Gönder' : 'Şifremi Güncelle'}
+          </button>
+        </form>
+
+        <div class="flex items-center justify-between text-xs pt-1">
+          ${mode === 'login' ? `<button type="button" onclick="setAuthMode('forgot')" class="kf-text-accent hover:underline">Şifremi unuttum</button>` : mode !== 'recovery' ? `<button type="button" onclick="setAuthMode('login')" class="kf-text-accent hover:underline">Giriş ekranına dön</button>` : '<span></span>'}
+          <button type="button" onclick="enterGuestMode()" class="kf-text-muted hover:underline">Üyeliksiz (Yerel) Devam Et →</button>
+        </div>
+      </div>
+
+      <div class="text-center text-xs kf-text-muted flex items-center justify-center gap-2">
+        <span>© 2026 DiJüzdan</span>
+        <span class="px-2 py-0.5 rounded-full kf-badge-accent font-mono-num font-semibold text-[11px]">${APP_VERSION}</span>
+      </div>
+    </div>
+  `;
+
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+}
+
+function showAuthAlert(message, isSuccess = false) {
+  const el = document.getElementById('auth-alert');
+  if (!el) return;
+  el.textContent = message;
+  el.className = `p-3 rounded-xl text-xs font-medium ${isSuccess ? 'kf-badge-emerald' : 'kf-badge-danger'}`;
+  el.classList.remove('hidden');
+}
+
+async function handleAuthSubmit(e) {
+  e.preventDefault();
+  if (!sbClient) return;
+  const btn = document.getElementById('auth-submit-btn');
+  const mode = appState.authMode;
+  if (btn) btn.disabled = true;
+
+  try {
+    if (mode === 'recovery') {
+      const p1 = document.getElementById('auth-password').value;
+      const p2 = document.getElementById('auth-password2').value;
+      if (p1 !== p2) {
+        showAuthAlert('Girdiğin şifreler birbiriyle eşleşmiyor.');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      const { error } = await sbClient.auth.updateUser({ password: p1 });
+      if (error) throw error;
+      showToast('Şifren başarıyla güncellendi!');
+      appState.authMode = 'login';
+      const { data: { session } } = await sbClient.auth.getSession();
+      if (session?.user) {
+        await activateAuthenticatedSession(session.user);
+      } else {
+        showAuthScreen();
+        showAuthAlert('Şifren güncellendi. Yeni şifrenle giriş yapabilirsin.', true);
+      }
+      return;
+    }
+
+    const email = document.getElementById('auth-email').value.trim();
+    if (mode === 'forgot') {
+      const { error } = await sbClient.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin + window.location.pathname
+      });
+      if (error) throw error;
+      showAuthAlert('Şifre sıfırlama bağlantısı e-posta adresine gönderildi. Gelen kutunu kontrol et.', true);
+      return;
+    }
+
+    const password = document.getElementById('auth-password').value;
+
+    if (mode === 'signup') {
+      const { data, error } = await sbClient.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: window.location.origin + window.location.pathname }
+      });
+      if (error) throw error;
+      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        showAuthAlert('Bu e-posta adresi zaten kayıtlı. Lütfen "Giriş Yap" sekmesinden oturum aç veya şifreni sıfırla.');
+        return;
+      }
+      if (data?.session?.user) {
+        await activateAuthenticatedSession(data.session.user);
+        showToast('Hesabın oluşturuldu ve giriş yapıldı!');
+      } else {
+        showAuthAlert('Kayıt başarılı! E-posta kutuna gelen onay linkine tıklayıp giriş yapabilirsin.', true);
+      }
+      return;
+    }
+
+    // Giriş Yap
+    const { data, error } = await sbClient.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    if (data?.user) {
+      await activateAuthenticatedSession(data.user);
+      showToast('Hoş geldin! Verilerin bulutla eşitlendi.');
+    }
+  } catch (err) {
+    showAuthAlert(translateAuthError(err));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function activateAuthenticatedSession(user) {
+  appState.user = user;
+  appState.isGuestMode = false;
+  await loadCloudDataForUser(user);
+  subscribeRealtime(user.id);
+  showAppShell();
+}
+
+function enterGuestMode() {
+  unsubscribeRealtime();
+  appState.user = null;
+  appState.isGuestMode = true;
+  appState.syncStatus = 'local';
+  appState.syncError = '';
+  appState.data = StorageService.loadGuest();
+  applyTheme();
+  showAppShell();
+}
+
+function showAppShell() {
+  document.getElementById('boot-loader')?.classList.add('hidden');
+  document.getElementById('auth-screen')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.remove('hidden');
+  renderMobilePWABar();
+  renderApp();
+  setTimeout(maybeShowWelcomeTour, 350);
+}
+
+// =============================================================================
+// 12. HESAP, ŞİFRE DEĞİŞTİRME & ÇIKIŞ MODALLARI
+// =============================================================================
+function openAccountModal() {
+  const root = document.getElementById('modal-root');
+  if (!appState.user) {
+    root.innerHTML = `
+      <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-lg">Yerel Mod (Üyeliksiz)</h3>
+            <button onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
+          </div>
+          <p class="text-xs kf-text-sec">Verilerin şu an yalnızca bu cihazın tarayıcısında tutuluyor. Hesap açarak PC ve telefon arasında anlık senkronizasyon kullanabilirsin.</p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Kapat</button>
+            <button onclick="closeModal(); setAuthMode('login');" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Giriş / Kayıt Ekranı</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-lg">Hesap & Senkronizasyon</h3>
+          <button onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
+        </div>
+
+        <div class="p-4 rounded-xl kf-subtle space-y-2">
+          <div class="text-xs kf-text-muted">Bağlı Hesap</div>
+          <div class="font-semibold text-sm break-all">${escapeHTML(appState.user.email)}</div>
+          ${appState.syncStatus === 'error' ? `
+            <div class="pt-1 space-y-1">
+              <div class="text-xs font-bold kf-text-danger">Bulut Eşitleme Hatası</div>
+              <div class="p-2 rounded-lg kf-badge-danger font-mono-num text-[11px] break-all">${escapeHTML(appState.syncError || 'Bilinmeyen hata')}</div>
+            </div>
+          ` : `
+            <div class="text-xs kf-text-emerald font-medium flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full" style="background: var(--accent-emerald);"></span>
+              Canlı bulut senkronizasyonu aktif
+            </div>
+          `}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button onclick="openChangePasswordModal()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Şifre Değiştir</button>
+          <div class="flex items-center gap-2 ml-auto">
+            <button onclick="manualSyncTest()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Şimdi Eşitle</button>
+            <button onclick="signOutUser()" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-white" style="background: var(--accent-danger);">Çıkış Yap</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function openChangePasswordModal() {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-lg">Şifre Değiştir</h3>
+          <button onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
+        </div>
+        <form onsubmit="handleChangePassword(event)" class="space-y-3">
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Yeni Şifre (en az 6 karakter)</label>
+            <input id="cp-pass1" type="password" required minlength="6" class="w-full px-3.5 py-2 text-sm kf-input" />
+          </div>
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Yeni Şifre (Tekrar)</label>
+            <input id="cp-pass2" type="password" required minlength="6" class="w-full px-3.5 py-2 text-sm kf-input" />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="openAccountModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Geri</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Şifreyi Güncelle</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+async function handleChangePassword(e) {
+  e.preventDefault();
+  if (!sbClient || !appState.user) return;
+  const p1 = document.getElementById('cp-pass1').value;
+  const p2 = document.getElementById('cp-pass2').value;
+  if (p1 !== p2) {
+    showToast('Şifreler birbiriyle eşleşmiyor.', 'warning');
+    return;
+  }
+  try {
+    const { error } = await sbClient.auth.updateUser({ password: p1 });
+    if (error) throw error;
+    closeModal();
+    showToast('Şifren başarıyla değiştirildi!');
+  } catch (err) {
+    showToast(translateAuthError(err), 'warning');
+  }
+}
+
+async function manualSyncTest() {
+  const ok = await saveCloudNow();
+  if (ok) {
+    showToast('Bulut senkronizasyonu başarılı!');
+    closeModal();
+  } else {
+    openAccountModal();
+  }
+}
+
+async function signOutUser() {
+  const leavingUserId = appState.user?.id;
+  if (leavingUserId) {
+    const saved = await saveCloudNow();
+    // Bulut kaydı başarılıysa bu cihazdaki hesap önbelleğini temizle
+    if (saved) StorageService.clearUserCache(leavingUserId);
+  }
+  unsubscribeRealtime();
+  if (sbClient) {
+    try {
+      await sbClient.auth.signOut();
+    } catch {}
+  }
+  appState.user = null;
+  appState.isGuestMode = false;
+  appState.syncStatus = 'local';
+  appState.syncError = '';
+  appState.data = StorageService.loadGuest();
+  applyTheme();
+  closeModal();
+  setAuthMode('login');
+  showToast('Oturum güvenle kapatıldı.', 'info');
+}
+
+// =============================================================================
+// 13. ANA RENDER KONTROLCÜSÜ & BAŞLATMA (BOOT)
+// =============================================================================
+function renderApp() {
+  hideGlassTooltip();
+  const metrics = computeMetrics();
+  const { displayCurrency, theme } = appState.data.settings;
+  const currencies = getCurrencies();
+
+  // Sidebar döviz kurları
+  const ratesEl = document.getElementById('sidebar-rates-list');
+  if (ratesEl) {
+    ratesEl.innerHTML = currencies
+      .filter((c) => !c.isBase)
+      .map(
+        (c) => `
+        <div class="flex justify-between">
+          <span class="kf-text-muted">${escapeHTML(c.code)}/TRY</span>
+          <span class="font-semibold">${Number(c.rateToTRY).toFixed(2).replace('.', ',')} ₺</span>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  // Header dinamik para birimi seçici
+  const currRoot = document.getElementById('header-currency-switcher');
+  if (currRoot) {
+    if (currencies.length <= 4) {
+      currRoot.innerHTML = currencies
+        .map((c) => {
+          const active = c.code === displayCurrency;
+          return `<button onclick="setDisplayCurrency('${escapeHTML(c.code)}')" class="px-2 py-1 rounded-lg transition-all" style="${active ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}" title="${escapeHTML(c.name)}">${escapeHTML(c.symbol)}</button>`;
+        })
+        .join('');
+    } else {
+      currRoot.innerHTML = `<select onchange="setDisplayCurrency(this.value)" class="bg-transparent text-xs font-semibold px-1.5 py-1 outline-none cursor-pointer">${buildCurrencyOptionsHTML(displayCurrency)}</select>`;
+    }
+  }
+
+  // Gizlilik modu butonu görünümü
+  const privBtn = document.getElementById('privacy-toggle-btn');
+  if (privBtn) {
+    const on = isPrivacyOn();
+    privBtn.style.backgroundColor = on ? 'var(--accent-primary)' : '';
+    privBtn.style.color = on ? '#ffffff' : '';
+    privBtn.title = on ? 'Gizlilik Modu Açık (Tutarları Göster)' : 'Gizlilik Modu (Tutarları Gizle)';
+    privBtn.innerHTML = `<i data-lucide="${on ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
+  }
+
+  // Header başlık & alt başlık
+  const activeNav = NAV_ITEMS.find((n) => n.id === appState.activeTab);
+  const titleEl = document.getElementById('header-title');
+  const subEl = document.getElementById('header-subtitle');
+  if (titleEl) titleEl.textContent = activeNav ? activeNav.label : 'Durum';
+  if (subEl) subEl.textContent = `${formatDateTR(getTodayISO())} • Ay sonuna ${metrics.daysLeft} gün kaldı`;
+
+  // Tema butonları
+  document.querySelectorAll('.theme-btn').forEach((btn) => {
+    const active = btn.dataset.themeBtn === theme;
+    btn.style.backgroundColor = active ? 'var(--accent-primary)' : 'transparent';
+    btn.style.color = active ? '#ffffff' : 'var(--text-secondary)';
+  });
+
+  // Masaüstü navigasyon (tüm sekmeler dahil)
+  const dNav = document.getElementById('desktop-nav');
+  if (dNav) {
+    dNav.innerHTML = NAV_ITEMS.map((item) => {
+      const active = appState.activeTab === item.id;
+      return `
+        <button onclick="switchTab('${item.id}')" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all" style="${
+          active ? 'background-color: var(--accent-soft); color: var(--accent-primary);' : 'color: var(--text-secondary);'
+        }">
+          <i data-lucide="${item.icon}" class="w-4 h-4"></i>
+          <span>${item.label}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  // Mobil alt navigasyon (Geri Bildirim ve Rehber üst barda olduğu için alt çubuk sade kalır)
+  const mNav = document.getElementById('mobile-nav');
+  if (mNav) {
+    mNav.innerHTML = NAV_ITEMS.filter((item) => item.id !== 'feedback' && item.id !== 'help')
+      .map((item) => {
+        const active = appState.activeTab === item.id;
+        return `
+          <button onclick="switchTab('${item.id}')" class="flex flex-col items-center justify-center py-1 px-1.5 rounded-xl text-[10px] font-medium" style="color: ${active ? 'var(--accent-primary)' : 'var(--text-muted)'};">
+            <i data-lucide="${item.icon}" class="w-4 h-4 mb-0.5"></i>
+            <span class="truncate max-w-[46px]">${item.label.split(' ')[0]}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  updateSyncBadge();
+
+  // İlgili sekme görünümünü render et
+  const main = document.getElementById('main-content');
+  if (!main) return;
+
+  if (appState.activeTab === 'dashboard' && typeof renderDashboard === 'function') renderDashboard(main, metrics);
+  else if (appState.activeTab === 'flow' && typeof renderDailyFlow === 'function') renderDailyFlow(main, metrics);
+  else if (appState.activeTab === 'cards' && typeof renderCreditCards === 'function') renderCreditCards(main);
+  else if (appState.activeTab === 'upcoming_in' && typeof renderUpcomingIncome === 'function') renderUpcomingIncome(main, metrics);
+  else if (appState.activeTab === 'upcoming_out' && typeof renderUpcomingExpense === 'function') renderUpcomingExpense(main, metrics);
+  else if (appState.activeTab === 'investments' && typeof renderInvestments === 'function') renderInvestments(main);
+  else if (appState.activeTab === 'settings' && typeof renderSettings === 'function') renderSettings(main);
+  else if (appState.activeTab === 'feedback' && typeof renderFeedback === 'function') renderFeedback(main);
+  else if (appState.activeTab === 'help' && typeof renderHelp === 'function') renderHelp(main);
+
+  if (window.lucide) lucide.createIcons();
+}
+
+async function bootApp() {
+  applyTheme();
+  const client = initSupabase();
+
+  if (!client) {
+    showAuthScreen();
+    return;
+  }
+
+  // Şifre sıfırlama linkiyle dönüşü yakala
+  client.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      appState.authMode = 'recovery';
+      showAuthScreen();
+    } else if (event === 'SIGNED_OUT' && !appState.isGuestMode) {
+      appState.user = null;
+      unsubscribeRealtime();
+    }
+  });
+
+  // URL hash içinde recovery belirtisi varsa doğrudan yeni şifre ekranını aç
+  if (window.location.hash && window.location.hash.includes('type=recovery')) {
+    appState.authMode = 'recovery';
+    showAuthScreen();
+    return;
+  }
+
+  try {
+    const { data: { session } } = await client.auth.getSession();
+    if (session?.user) {
+      await activateAuthenticatedSession(session.user);
+    } else {
+      showAuthScreen();
+    }
+  } catch (err) {
+    console.error('Oturum başlatma hatası:', err);
+    showAuthScreen();
+  }
+}
+
+// =============================================================================
+// 14. GRAFİK & DONUT DIŞINA DOKUNUNCA / TIKLAYINCA OTOMATİK KAPATMA
+// =============================================================================
+function handleOutsideChartDismiss(e) {
+  const target = e.target;
+  if (!target || typeof target.closest !== 'function') return;
+  if (
+    target.closest('.donut-slice') ||
+    target.closest('.donut-legend-row') ||
+    target.closest('.month-bar-col')
+  ) {
+    return;
+  }
+  if (typeof onDonutLeave === 'function') {
+    onDonutLeave('cat');
+    onDonutLeave('inv');
+  } else {
+    hideGlassTooltip();
+  }
+}
+
+document.addEventListener('click', handleOutsideChartDismiss);
+document.addEventListener('touchstart', handleOutsideChartDismiss, { passive: true });
+
+// =============================================================================
+// 15. İLK GİRİŞ KARŞILAMA & GİZLİLİK TANITIM TURU (ONBOARDING)
+// =============================================================================
+const WELCOME_SEEN_KEY = 'dijuzdan_v1_welcome_seen';
+let welcomeStep = 0;
+
+function maybeShowWelcomeTour() {
+  try {
+    if (localStorage.getItem(WELCOME_SEEN_KEY) === '1') return;
+  } catch {
+    return;
+  }
+  const shell = document.getElementById('app-shell');
+  if (!shell || shell.classList.contains('hidden')) return;
+  openWelcomeModal(0);
+}
+
+function openWelcomeModal(step = 0) {
+  welcomeStep = Math.max(0, Math.min(2, Number(step) || 0));
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  const steps = [
+    {
+      badge: '1 / 3 • Hoş Geldin',
+      icon: 'wallet',
+      title: 'DiJüzdan’a Hoş Geldin!',
+      subtitle: 'Karmaşık tablolar olmadan kişisel finansını saniyeler içinde yönet.',
+      body: `
+        <div class="space-y-3 text-xs sm:text-sm kf-text-sec leading-relaxed">
+          <p>
+            <strong>DiJüzdan</strong>; nakit akışını, banka hesaplarını, kredi kartı taksitlerini, birikim hedeflerini ve yatırımlarını tek bir sakin ekranda toplamak için tasarlandı.
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <div class="p-3 rounded-xl kf-subtle">
+              <div class="font-semibold text-xs mb-0.5">⚡ Saniyeler İçinde Kayıt</div>
+              <div class="text-[11px] kf-text-muted">Sağ alttaki <strong>+</strong> butonuyla tutar kutusunda bile <code>140+65</code> gibi hesaplama yapabilirsin.</div>
+            </div>
+            <div class="p-3 rounded-xl kf-subtle">
+              <div class="font-semibold text-xs mb-0.5">🧮 "Alırsam Ne Olur?"</div>
+              <div class="text-[11px] kf-text-muted">Harcama yapmadan önce taksitli veya peşin alımın günlük limitini nasıl etkileyeceğini test et.</div>
+            </div>
+          </div>
+        </div>
+      `
+    },
+    {
+      badge: '2 / 3 • Sekme Rehberi',
+      icon: 'compass',
+      title: 'Hangi Sekme Sana Nasıl Yardımcı Olur?',
+      subtitle: 'Her sekme bütçenin farklı bir parçasını zahmetsizce takip eder.',
+      body: `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl kf-subtle">
+            <div class="font-semibold kf-text-accent">Durum</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Mevcut kasan, ay sonuna kadar günlük harcama limitin, 12 aylık grafik, kategori dağılımı ve kumbara hedeflerin.</div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle">
+            <div class="font-semibold kf-text-accent">Günlük Akış</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Harcama ısı haritası takvimi, arama/etiket filtreleri ve hesaplar arası transfer (virman) geçmişin.</div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle">
+            <div class="font-semibold kf-text-accent">Kredi Kartları</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Kart limitlerin, faizli taksit planların, ekstre kesim/son ödeme sayaçları ve tek tıkla borç kapatma.</div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle">
+            <div class="font-semibold kf-text-accent">Gelecek & Gidecek</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Beklenen alacakların ile yaklaşan fatura ve tekrarlayan sabit ödemelerin.</div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle sm:col-span-2">
+            <div class="font-semibold kf-text-accent">Yatırım & Ayarlar</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Altın, döviz, hisse/fon portföyünün kâr-zarar takibi; canlı döviz kurları, özel kategoriler ve Excel/JSON yedekleme.</div>
+          </div>
+        </div>
+      `
+    },
+    {
+      badge: '3 / 3 • Gizlilik & Güvenlik',
+      icon: 'shield-check',
+      title: 'Verilerin Tamamen Güvende ve Sana Özel',
+      subtitle: 'İçin rahat olsun; finansal verilerin yalnızca senin kontrolünde.',
+      body: `
+        <div class="space-y-2.5 text-xs">
+          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
+            <span class="p-1.5 rounded-lg kf-badge-emerald shrink-0"><i data-lucide="lock" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold">Banka Şifresi veya Kart Numarası Asla İstenmez</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">DiJüzdan hiçbir bankana bağlanmaz; sadece senin girdiğin tutarlarla kendi özel bütçe defterini tutar.</div>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
+            <span class="p-1.5 rounded-lg kf-badge-accent shrink-0"><i data-lucide="database" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold">Yerel Mod veya İzole Bulut Koruması</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Üyeliksiz <strong>Yerel Modda</strong> verilerin yalnızca kendi cihazında kalır. <strong>Bulut Hesabında</strong> ise satır bazlı güvenlik (RLS) ile verilerine senden başka hiç kimse erişemez.</div>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
+            <span class="p-1.5 rounded-lg kf-badge-amber shrink-0"><i data-lucide="eye-off" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold">Tek Dokunuşla Gizlilik Modu & Tam Kontrol</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Üst bardaki göz ikonuyla tüm tutarları anında <code>•••• ₺</code> şeklinde gizleyebilir, dilediğin an verilerini indirip kalıcı olarak silebilirsin.</div>
+            </div>
+          </div>
+        </div>
+      `
+    }
+  ];
+
+  const curr = steps[welcomeStep];
+  const isLast = welcomeStep === steps.length - 1;
+
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div class="w-full max-w-lg kf-card p-6 sm:p-7 shadow-2xl my-auto space-y-5">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-md shrink-0" style="background: linear-gradient(135deg, var(--accent-primary), var(--accent-emerald));">
+              <i data-lucide="${curr.icon}" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <span class="inline-block px-2 py-0.5 rounded-full kf-badge-accent text-[10px] font-semibold mb-1">${curr.badge}</span>
+              <h3 class="font-bold text-base sm:text-lg leading-tight">${curr.title}</h3>
+            </div>
+          </div>
+          <button onclick="closeWelcomeModal()" class="p-1.5 rounded-lg kf-text-muted hover:opacity-80" title="Kapat">✕</button>
+        </div>
+
+        <p class="text-xs kf-text-muted -mt-2">${curr.subtitle}</p>
+
+        <div>${curr.body}</div>
+
+        <div class="pt-3 border-t kf-divider flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            ${steps
+              .map(
+                (_, idx) => `
+                <button
+                  type="button"
+                  onclick="openWelcomeModal(${idx})"
+                  class="h-2 rounded-full transition-all"
+                  style="width: ${idx === welcomeStep ? '20px' : '8px'}; background-color: ${idx === welcomeStep ? 'var(--accent-primary)' : 'var(--border-color)'};"
+                  aria-label="Adım ${idx + 1}"
+                ></button>
+              `
+              )
+              .join('')}
+          </div>
+
+          <div class="flex items-center gap-2">
+            ${welcomeStep > 0
+              ? `<button type="button" onclick="openWelcomeModal(${welcomeStep - 1})" class="px-3.5 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Geri</button>`
+              : `<button type="button" onclick="closeWelcomeModal()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Atla</button>`
+            }
+            ${isLast
+              ? `<button type="button" onclick="closeWelcomeModal()" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Hadi Başlayalım!</button>`
+              : `<button type="button" onclick="openWelcomeModal(${welcomeStep + 1})" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">İleri →</button>`
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+}
+
+function closeWelcomeModal() {
+  try {
+    localStorage.setItem(WELCOME_SEEN_KEY, '1');
+  } catch {}
+  closeModal();
+}
+
+// =============================================================================
+// 16. ÇEVRİMDIŞI DESTEK (SERVICE WORKER) & BAĞLANTI GERİ DÖNÜŞ SENKRONİZASYONU
+// =============================================================================
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') return;
+  navigator.serviceWorker
+    .register('./sw.js')
+    .catch((err) => console.warn('Service Worker kayıt uyarısı:', err));
+}
+
+window.addEventListener('offline', () => {
+  if (appState.user) appState.syncStatus = 'offline';
+  updateSyncBadge();
+  showToast('İnternet kesildi. Değişikliklerin cihazında güvenle saklanacak.', 'info');
+});
+
+window.addEventListener('online', async () => {
+  updateSyncBadge();
+  if (appState.user && sbClient) {
+    subscribeRealtime(appState.user.id);
+    if (appState.pendingCloudSync || appState.syncStatus === 'offline' || appState.syncStatus === 'error') {
+      const ok = await saveCloudNow();
+      if (ok) {
+        showToast('İnternet geri geldi, çevrimdışı değişikliklerin bulutla eşitlendi!');
+      }
+    } else {
+      appState.syncStatus = 'synced';
+      updateSyncBadge();
+    }
+  } else {
+    showToast('İnternet bağlantısı geri geldi.', 'info');
+  }
+});
+
+// Klavye kısayolları: N veya Ctrl+K ile Hızlı Ekle, Esc ile modal kapat
+document.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName?.toLowerCase();
+  const isInput = tag === 'input' || tag === 'textarea' || tag === 'select';
+  const modalRoot = document.getElementById('modal-root');
+  const modalOpen = modalRoot && modalRoot.innerHTML.trim() !== '';
+  const appVisible = !document.getElementById('app-shell')?.classList.contains('hidden');
+  if (!appVisible) return;
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (typeof openQuickAddModal === 'function') openQuickAddModal();
+  } else if (!isInput && !modalOpen && e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    if (typeof openQuickAddModal === 'function') openQuickAddModal();
+  } else if (e.key === 'Escape' && modalOpen) {
+    closeModal();
+  }
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  registerServiceWorker();
+  bootApp();
+});
