@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
+// DiJüzdan v1.5.1 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
 // Hızlı şablonlar, virman/transfer, ortak harcama bölüşümü ve işlem kayıtları
 // =============================================================================
 

@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
+// DiJüzdan v1.5.1 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
 // Hedef oluşturma, düzenleme, silme ve kasadan/hesaptan kumbara aktarımları
 // =============================================================================
 

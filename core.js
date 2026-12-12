@@ -1,9 +1,9 @@
 // =============================================================================
-// DiJüzdan v1.5 — Çekirdek Motoru (core.js)
+// DiJüzdan v1.5.1 — Çekirdek Motoru (core.js)
 // Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
 // Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
-// Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma ve
-// İlk Giriş Karşılama & Gizlilik Turu
+// Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma,
+// İlk Giriş Karşılama & Gizlilik Turu ve 4 Haneli PIN Kilidi
 // =============================================================================
 
 let sbClient = null;
@@ -575,213 +575,6 @@ function createSampleData() {
     isDemoData: true
   };
 
-  // =============================================================================
-// 16.5 UYGULAMA İÇİ 4 HANELİ PIN KİLİDİ (v2.0)
-// =============================================================================
-let pinUnlockedInSession = false;
-let pinLockScreenBuffer = '';
-let pinSetupTemp = '';
-
-function hashPinCode(pin) {
-  const clean = String(pin || '').trim();
-  let h = 2166136261;
-  for (let i = 0; i < clean.length; i++) {
-    h ^= clean.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return `fnv1a_${(h >>> 0).toString(16)}`;
-}
-
-function isPinLockActive() {
-  const s = appState.data?.settings;
-  return Boolean(s?.pinEnabled && s?.pinHash && !pinUnlockedInSession);
-}
-
-function lockAppWithPin() {
-  if (!appState.data?.settings?.pinEnabled || !appState.data?.settings?.pinHash) {
-    showToast('Önce Ayarlar sekmesinden 4 haneli PIN kilidini aktifleştir.', 'info');
-    return;
-  }
-  pinUnlockedInSession = false;
-  pinLockScreenBuffer = '';
-  renderPinLockScreen();
-}
-
-function renderPinLockScreen() {
-  const lockEl = document.getElementById('pin-lock-screen');
-  if (!lockEl) return;
-
-  lockEl.classList.remove('hidden');
-  lockEl.innerHTML = `
-    <div class="w-full max-w-xs kf-card p-6 shadow-2xl text-center space-y-5">
-      <div class="space-y-1.5">
-        <div class="w-12 h-12 mx-auto rounded-2xl flex items-center justify-center text-white shadow-md" style="background: linear-gradient(135deg, var(--accent-primary), var(--accent-emerald));">
-          <i data-lucide="lock" class="w-5 h-5"></i>
-        </div>
-        <h3 class="font-bold text-base">DiJüzdan Kilitli</h3>
-        <p class="text-xs kf-text-muted">Devam etmek için 4 haneli PIN kodunu gir</p>
-      </div>
-
-      <div class="flex items-center justify-center gap-3 py-1">
-        ${[0, 1, 2, 3].map((idx) => {
-          const filled = idx < pinLockScreenBuffer.length;
-          return `
-            <span
-              class="w-3.5 h-3.5 rounded-full transition-all"
-              style="background-color: ${filled ? 'var(--accent-primary)' : 'transparent'}; border: 2px solid ${filled ? 'var(--accent-primary)' : 'var(--border-color)'}; transform: scale(${filled ? '1.15' : '1'});"
-            ></span>
-          `;
-        }).join('')}
-      </div>
-
-      <div id="pin-lock-error" class="text-xs font-medium kf-text-danger min-h-[16px]"></div>
-
-      <div class="grid grid-cols-3 gap-2.5">
-        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `
-          <button
-            type="button"
-            onclick="onPinKeypadPress('${n}')"
-            class="h-12 rounded-xl kf-subtle font-mono-num font-bold text-base hover:opacity-85 active:scale-95 transition-all"
-          >${n}</button>
-        `).join('')}
-        <button
-          type="button"
-          onclick="onPinKeypadClear()"
-          class="h-12 rounded-xl kf-btn-ghost text-xs font-semibold"
-        >Temizle</button>
-        <button
-          type="button"
-          onclick="onPinKeypadPress('0')"
-          class="h-12 rounded-xl kf-subtle font-mono-num font-bold text-base hover:opacity-85 active:scale-95 transition-all"
-        >0</button>
-        <button
-          type="button"
-          onclick="onPinKeypadBackspace()"
-          class="h-12 rounded-xl kf-btn-ghost text-sm font-bold"
-          title="Sil"
-        >⌫</button>
-      </div>
-    </div>
-  `;
-
-  if (window.lucide) lucide.createIcons({ nodes: [lockEl] });
-}
-
-function onPinKeypadPress(digit) {
-  if (pinLockScreenBuffer.length >= 4) return;
-  pinLockScreenBuffer += String(digit);
-  const errEl = document.getElementById('pin-lock-error');
-  if (errEl) errEl.textContent = '';
-
-  renderPinLockScreen();
-
-  if (pinLockScreenBuffer.length === 4) {
-    setTimeout(() => {
-      const expected = appState.data?.settings?.pinHash || '';
-      if (hashPinCode(pinLockScreenBuffer) === expected) {
-        pinUnlockedInSession = true;
-        pinLockScreenBuffer = '';
-        document.getElementById('pin-lock-screen')?.classList.add('hidden');
-        renderApp();
-        setTimeout(maybeShowWelcomeTour, 250);
-      } else {
-        pinLockScreenBuffer = '';
-        renderPinLockScreen();
-        const nextErr = document.getElementById('pin-lock-error');
-        if (nextErr) nextErr.textContent = 'Hatalı PIN kodu, tekrar dene.';
-      }
-    }, 120);
-  }
-}
-
-function onPinKeypadBackspace() {
-  pinLockScreenBuffer = pinLockScreenBuffer.slice(0, -1);
-  renderPinLockScreen();
-}
-
-function onPinKeypadClear() {
-  pinLockScreenBuffer = '';
-  renderPinLockScreen();
-}
-
-function openPinSetupModal() {
-  pinSetupTemp = '';
-  const root = document.getElementById('modal-root');
-  if (!root) return;
-
-  root.innerHTML = `
-    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div class="w-full max-w-sm kf-card p-6 shadow-2xl space-y-4">
-        <div class="flex items-center justify-between">
-          <h3 class="font-bold text-base">4 Haneli PIN Belirle</h3>
-          <button type="button" onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
-        </div>
-        <p class="text-xs kf-text-sec leading-relaxed">
-          Uygulamayı her açtığında istenecek 4 rakamlı PIN kodunu belirle.
-        </p>
-        <form onsubmit="submitPinSetup(event)" class="space-y-3.5">
-          <div>
-            <label class="block text-xs kf-text-sec mb-1">Yeni PIN (4 Rakam)</label>
-            <input id="pin-new-1" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="••••" class="w-full px-3.5 py-2.5 text-center text-lg font-mono-num tracking-widest kf-input" />
-          </div>
-          <div>
-            <label class="block text-xs kf-text-sec mb-1">Yeni PIN (Tekrar)</label>
-            <input id="pin-new-2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="••••" class="w-full px-3.5 py-2.5 text-center text-lg font-mono-num tracking-widest kf-input" />
-          </div>
-          <div class="pt-2 flex justify-end gap-2">
-            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
-            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">PIN Kilidini Aç</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  `;
-  setTimeout(() => document.getElementById('pin-new-1')?.focus(), 30);
-}
-
-function submitPinSetup(e) {
-  e.preventDefault();
-  const p1 = String(document.getElementById('pin-new-1')?.value || '').trim();
-  const p2 = String(document.getElementById('pin-new-2')?.value || '').trim();
-
-  if (!/^[0-9]{4}$/.test(p1)) {
-    showToast('PIN kodu tam olarak 4 rakamdan oluşmalıdır.', 'warning');
-    return;
-  }
-  if (p1 !== p2) {
-    showToast('Girdiğin PIN kodları birbiriyle eşleşmiyor.', 'warning');
-    return;
-  }
-
-  appState.data.settings.pinHash = hashPinCode(p1);
-  appState.data.settings.pinEnabled = true;
-  pinUnlockedInSession = true;
-  persist();
-  closeModal();
-  renderApp();
-  showToast('4 haneli uygulama PIN kilidi aktifleştirildi!');
-}
-
-function togglePinLockSetting(checked) {
-  if (checked) {
-    if (appState.data.settings.pinHash) {
-      appState.data.settings.pinEnabled = true;
-      pinUnlockedInSession = true;
-      persist();
-      renderApp();
-      showToast('PIN kilidi aktifleştirildi.');
-    } else {
-      openPinSetupModal();
-      renderApp();
-    }
-  } else {
-    appState.data.settings.pinEnabled = false;
-    persist();
-    renderApp();
-    showToast('PIN kilidi kapatıldı.', 'info');
-  }
-}
-
   return {
     currencies,
     transactions,
@@ -908,6 +701,7 @@ const appState = {
   simInterest: '0',
   // Yatırım, Geri Bildirim & Rehber
   invFormOpen: false,
+  invRatesLoading: false,
   feedbackType: 'Öneri',
   feedbackRating: 5,
   helpSearch: '',
@@ -1676,6 +1470,7 @@ function togglePasswordInput(inputId, btn) {
 function showAuthScreen() {
   document.getElementById('boot-loader')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.add('hidden');
+  document.getElementById('pin-lock-screen')?.classList.add('hidden');
   const root = document.getElementById('auth-screen');
   if (!root) return;
   root.classList.remove('hidden');
@@ -1855,6 +1650,8 @@ async function handleAuthSubmit(e) {
 async function activateAuthenticatedSession(user) {
   appState.user = user;
   appState.isGuestMode = false;
+  pinUnlockedInSession = false;
+  pinLockScreenBuffer = '';
   await loadCloudDataForUser(user);
   subscribeRealtime(user.id);
   showAppShell();
@@ -1864,6 +1661,8 @@ function enterGuestMode() {
   unsubscribeRealtime();
   appState.user = null;
   appState.isGuestMode = true;
+  pinUnlockedInSession = false;
+  pinLockScreenBuffer = '';
   appState.syncStatus = 'local';
   appState.syncError = '';
   appState.data = StorageService.loadGuest();
@@ -1874,6 +1673,14 @@ function enterGuestMode() {
 function showAppShell() {
   document.getElementById('boot-loader')?.classList.add('hidden');
   document.getElementById('auth-screen')?.classList.add('hidden');
+
+  if (isPinLockActive()) {
+    document.getElementById('app-shell')?.classList.add('hidden');
+    renderPinLockScreen();
+    return;
+  }
+
+  document.getElementById('pin-lock-screen')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.remove('hidden');
   renderMobilePWABar();
   renderApp();
@@ -2001,7 +1808,6 @@ async function signOutUser() {
   const leavingUserId = appState.user?.id;
   if (leavingUserId) {
     const saved = await saveCloudNow();
-    // Bulut kaydı başarılıysa bu cihazdaki hesap önbelleğini temizle
     if (saved) StorageService.clearUserCache(leavingUserId);
   }
   unsubscribeRealtime();
@@ -2012,6 +1818,8 @@ async function signOutUser() {
   }
   appState.user = null;
   appState.isGuestMode = false;
+  pinUnlockedInSession = false;
+  pinLockScreenBuffer = '';
   appState.syncStatus = 'local';
   appState.syncError = '';
   appState.data = StorageService.loadGuest();
@@ -2022,9 +1830,320 @@ async function signOutUser() {
 }
 
 // =============================================================================
-// 13. ANA RENDER KONTROLCÜSÜ & BAŞLATMA (BOOT)
+// 13. UYGULAMA İÇİ 4 HANELİ PIN KİLİDİ (v2.0)
+// =============================================================================
+let pinUnlockedInSession = false;
+let pinLockScreenBuffer = '';
+
+function hashPinCode(pin) {
+  const clean = String(pin || '').trim();
+  let h = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    h ^= clean.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv1a_${(h >>> 0).toString(16)}`;
+}
+
+function isPinLockActive() {
+  const s = appState.data?.settings;
+  return Boolean(s?.pinEnabled && s?.pinHash && !pinUnlockedInSession);
+}
+
+function lockAppWithPin() {
+  if (!appState.data?.settings?.pinEnabled || !appState.data?.settings?.pinHash) {
+    showToast('Önce Ayarlar sekmesinden 4 haneli PIN kilidini aktifleştir.', 'info');
+    return;
+  }
+  pinUnlockedInSession = false;
+  pinLockScreenBuffer = '';
+  renderApp();
+}
+
+function renderPinLockScreen() {
+  const lockEl = document.getElementById('pin-lock-screen');
+  if (!lockEl) return;
+
+  lockEl.classList.remove('hidden');
+  lockEl.innerHTML = `
+    <div class="w-full max-w-xs kf-card p-6 shadow-2xl text-center space-y-5">
+      <div class="space-y-1.5">
+        <div class="w-12 h-12 mx-auto rounded-2xl flex items-center justify-center text-white shadow-md" style="background: linear-gradient(135deg, var(--accent-primary), var(--accent-emerald));">
+          <i data-lucide="lock" class="w-5 h-5"></i>
+        </div>
+        <h3 class="font-bold text-base">DiJüzdan Kilitli</h3>
+        <p class="text-xs kf-text-muted">Devam etmek için 4 haneli PIN kodunu gir</p>
+      </div>
+
+      <div class="flex items-center justify-center gap-3 py-1">
+        ${[0, 1, 2, 3].map((idx) => {
+          const filled = idx < pinLockScreenBuffer.length;
+          return `
+            <span
+              class="w-3.5 h-3.5 rounded-full transition-all"
+              style="background-color: ${filled ? 'var(--accent-primary)' : 'transparent'}; border: 2px solid ${filled ? 'var(--accent-primary)' : 'var(--border-color)'}; transform: scale(${filled ? '1.15' : '1'});"
+            ></span>
+          `;
+        }).join('')}
+      </div>
+
+      <div id="pin-lock-error" class="text-xs font-medium kf-text-danger min-h-[16px]"></div>
+
+      <div class="grid grid-cols-3 gap-2.5">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `
+          <button
+            type="button"
+            onclick="onPinKeypadPress('${n}')"
+            class="h-12 rounded-xl kf-subtle font-mono-num font-bold text-base hover:opacity-85 active:scale-95 transition-all"
+          >${n}</button>
+        `).join('')}
+        <button
+          type="button"
+          onclick="onPinKeypadClear()"
+          class="h-12 rounded-xl kf-btn-ghost text-xs font-semibold"
+        >Temizle</button>
+        <button
+          type="button"
+          onclick="onPinKeypadPress('0')"
+          class="h-12 rounded-xl kf-subtle font-mono-num font-bold text-base hover:opacity-85 active:scale-95 transition-all"
+        >0</button>
+        <button
+          type="button"
+          onclick="onPinKeypadBackspace()"
+          class="h-12 rounded-xl kf-btn-ghost text-sm font-bold"
+          title="Sil"
+        >⌫</button>
+      </div>
+
+      <div class="pt-1 flex items-center justify-between text-xs">
+        <button type="button" onclick="openForgotPinModal()" class="kf-text-accent hover:underline font-medium">PIN'i Unuttum</button>
+        ${appState.user ? `<button type="button" onclick="signOutUser()" class="kf-text-muted hover:underline">Çıkış Yap</button>` : '<span></span>'}
+      </div>
+    </div>
+  `;
+
+  if (window.lucide) lucide.createIcons({ nodes: [lockEl] });
+}
+
+function onPinKeypadPress(digit) {
+  if (pinLockScreenBuffer.length >= 4) return;
+  pinLockScreenBuffer += String(digit);
+  const errEl = document.getElementById('pin-lock-error');
+  if (errEl) errEl.textContent = '';
+
+  renderPinLockScreen();
+
+  if (pinLockScreenBuffer.length === 4) {
+    setTimeout(() => {
+      const expected = appState.data?.settings?.pinHash || '';
+      if (hashPinCode(pinLockScreenBuffer) === expected) {
+        pinUnlockedInSession = true;
+        pinLockScreenBuffer = '';
+        document.getElementById('pin-lock-screen')?.classList.add('hidden');
+        renderApp();
+        setTimeout(maybeShowWelcomeTour, 250);
+      } else {
+        pinLockScreenBuffer = '';
+        renderPinLockScreen();
+        const nextErr = document.getElementById('pin-lock-error');
+        if (nextErr) nextErr.textContent = 'Hatalı PIN kodu, tekrar dene.';
+      }
+    }, 120);
+  }
+}
+
+function onPinKeypadBackspace() {
+  pinLockScreenBuffer = pinLockScreenBuffer.slice(0, -1);
+  renderPinLockScreen();
+}
+
+function onPinKeypadClear() {
+  pinLockScreenBuffer = '';
+  renderPinLockScreen();
+}
+
+function openPinSetupModal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-sm kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base">4 Haneli PIN Belirle</h3>
+          <button type="button" onclick="cancelPinSetup()" class="p-1 kf-text-muted">✕</button>
+        </div>
+        <p class="text-xs kf-text-sec leading-relaxed">
+          Uygulamayı her açtığında istenecek 4 rakamlı PIN kodunu belirle.
+        </p>
+        <form onsubmit="submitPinSetup(event)" class="space-y-3.5">
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Yeni PIN (4 Rakam)</label>
+            <input id="pin-new-1" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="••••" class="w-full px-3.5 py-2.5 text-center text-lg font-mono-num tracking-widest kf-input" />
+          </div>
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Yeni PIN (Tekrar)</label>
+            <input id="pin-new-2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="••••" class="w-full px-3.5 py-2.5 text-center text-lg font-mono-num tracking-widest kf-input" />
+          </div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="cancelPinSetup()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">PIN Kilidini Aç</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+  setTimeout(() => document.getElementById('pin-new-1')?.focus(), 30);
+}
+
+function cancelPinSetup() {
+  if (!appState.data.settings.pinHash) {
+    appState.data.settings.pinEnabled = false;
+    persist();
+  }
+  closeModal();
+  renderApp();
+}
+
+function submitPinSetup(e) {
+  e.preventDefault();
+  const p1 = String(document.getElementById('pin-new-1')?.value || '').trim();
+  const p2 = String(document.getElementById('pin-new-2')?.value || '').trim();
+
+  if (!/^[0-9]{4}$/.test(p1)) {
+    showToast('PIN kodu tam olarak 4 rakamdan oluşmalıdır.', 'warning');
+    return;
+  }
+  if (p1 !== p2) {
+    showToast('Girdiğin PIN kodları birbiriyle eşleşmiyor.', 'warning');
+    return;
+  }
+
+  appState.data.settings.pinHash = hashPinCode(p1);
+  appState.data.settings.pinEnabled = true;
+  pinUnlockedInSession = true;
+  persist();
+  closeModal();
+  renderApp();
+  showToast('4 haneli uygulama PIN kilidi aktifleştirildi!');
+}
+
+function togglePinLockSetting(checked) {
+  if (checked) {
+    if (appState.data.settings.pinHash) {
+      appState.data.settings.pinEnabled = true;
+      pinUnlockedInSession = true;
+      persist();
+      renderApp();
+      showToast('PIN kilidi aktifleştirildi.');
+    } else {
+      appState.data.settings.pinEnabled = false;
+      openPinSetupModal();
+    }
+  } else {
+    appState.data.settings.pinEnabled = false;
+    persist();
+    renderApp();
+    showToast('PIN kilidi kapatıldı.', 'info');
+  }
+}
+
+function openForgotPinModal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  const isCloud = Boolean(appState.user && sbClient);
+
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-sm kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base">PIN Kilidini Sıfırla</h3>
+          <button type="button" onclick="closeModal()" class="p-1 kf-text-muted">✕</button>
+        </div>
+
+        ${isCloud ? `
+          <p class="text-xs kf-text-sec leading-relaxed">
+            Bulut hesabın (<strong>${escapeHTML(appState.user.email)}</strong>) için hesap şifreni doğrulayarak PIN kilidini kaldırabilirsin.
+          </p>
+          <form onsubmit="confirmCloudForgotPin(event)" class="space-y-3">
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Hesap Şifren</label>
+              <input id="forgot-pin-pass" type="password" required placeholder="••••••••" class="w-full px-3.5 py-2 text-sm kf-input" />
+            </div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Vazgeç</button>
+              <button type="submit" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Şifreyi Doğrula & Sıfırla</button>
+            </div>
+          </form>
+        ` : `
+          <p class="text-xs kf-text-sec leading-relaxed">
+            Yerel Modda PIN'i sıfırladığında mevcut bütçe verilerin bozulmaz; yalnızca 4 haneli PIN kilidi kaldırılır ve uygulama açılır.
+          </p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">Vazgeç</button>
+            <button type="button" onclick="confirmLocalForgotPin()" class="px-4 py-2 rounded-xl text-xs font-semibold text-white" style="background-color: var(--accent-danger);">PIN Kilidini Kaldır</button>
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ nodes: [root] });
+  setTimeout(() => document.getElementById('forgot-pin-pass')?.focus(), 30);
+}
+
+async function confirmCloudForgotPin(e) {
+  e.preventDefault();
+  if (!appState.user || !sbClient) return;
+  const password = document.getElementById('forgot-pin-pass')?.value || '';
+  try {
+    const { error } = await sbClient.auth.signInWithPassword({
+      email: appState.user.email,
+      password
+    });
+    if (error) throw error;
+
+    appState.data.settings.pinEnabled = false;
+    appState.data.settings.pinHash = '';
+    pinUnlockedInSession = true;
+    pinLockScreenBuffer = '';
+    persist();
+    closeModal();
+    document.getElementById('pin-lock-screen')?.classList.add('hidden');
+    renderApp();
+    showToast('Hesabın doğrulandı, PIN kilidi kaldırıldı.');
+  } catch (err) {
+    showToast(translateAuthError(err), 'warning');
+  }
+}
+
+function confirmLocalForgotPin() {
+  appState.data.settings.pinEnabled = false;
+  appState.data.settings.pinHash = '';
+  pinUnlockedInSession = true;
+  pinLockScreenBuffer = '';
+  persist();
+  closeModal();
+  document.getElementById('pin-lock-screen')?.classList.add('hidden');
+  renderApp();
+  showToast('PIN kilidi kaldırıldı.');
+}
+
+// =============================================================================
+// 14. ANA RENDER KONTROLCÜSÜ & BAŞLATMA (BOOT)
 // =============================================================================
 function renderApp() {
+  if (isPinLockActive()) {
+    document.getElementById('boot-loader')?.classList.add('hidden');
+    document.getElementById('auth-screen')?.classList.add('hidden');
+    document.getElementById('app-shell')?.classList.add('hidden');
+    renderPinLockScreen();
+    return;
+  }
+  document.getElementById('pin-lock-screen')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.remove('hidden');
+
   hideGlassTooltip();
   const metrics = computeMetrics();
   const { displayCurrency, theme } = appState.data.settings;
@@ -2177,7 +2296,7 @@ async function bootApp() {
 }
 
 // =============================================================================
-// 14. GRAFİK & DONUT DIŞINA DOKUNUNCA / TIKLAYINCA OTOMATİK KAPATMA
+// 15. GRAFİK & DONUT DIŞINA DOKUNUNCA / TIKLAYINCA OTOMATİK KAPATMA
 // =============================================================================
 function handleOutsideChartDismiss(e) {
   const target = e.target;
@@ -2201,7 +2320,7 @@ document.addEventListener('click', handleOutsideChartDismiss);
 document.addEventListener('touchstart', handleOutsideChartDismiss, { passive: true });
 
 // =============================================================================
-// 15. İLK GİRİŞ KARŞILAMA & GİZLİLİK TANITIM TURU (ONBOARDING)
+// 16. İLK GİRİŞ KARŞILAMA & GİZLİLİK TANITIM TURU (ONBOARDING)
 // =============================================================================
 const WELCOME_SEEN_KEY = 'dijuzdan_v1_welcome_seen';
 let welcomeStep = 0;
@@ -2212,6 +2331,7 @@ function maybeShowWelcomeTour() {
   } catch {
     return;
   }
+  if (isPinLockActive()) return;
   const shell = document.getElementById('app-shell');
   if (!shell || shell.classList.contains('hidden')) return;
   openWelcomeModal(0);
@@ -2375,7 +2495,7 @@ function closeWelcomeModal() {
 }
 
 // =============================================================================
-// 16. ÇEVRİMDIŞI DESTEK (SERVICE WORKER) & BAĞLANTI GERİ DÖNÜŞ SENKRONİZASYONU
+// 17. ÇEVRİMDIŞI DESTEK (SERVICE WORKER) & BAĞLANTI GERİ DÖNÜŞ SENKRONİZASYONU
 // =============================================================================
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;

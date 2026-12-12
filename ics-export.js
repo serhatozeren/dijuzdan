@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Takvime Aktar (.ics) Modülü (ics-export.js)
+// DiJüzdan v1.5.1 — Takvime Aktar (.ics) Modülü (ics-export.js)
 // Planlı ödemeleri, kredi kartı son ödeme günlerini ve abonelik yenilemelerini
 // sıfır sunuculu standart .ics takvim dosyasına dönüştürüp indirir.
 // =============================================================================

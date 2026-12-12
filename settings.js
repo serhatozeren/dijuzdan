@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Ayarlar Ekranı Modülü (settings.js)
+// DiJüzdan v1.5.1 — Ayarlar Ekranı Modülü (settings.js)
 // Görünüm temaları, döviz kurları, özel kategoriler, bütçe limitleri ve yedekleme
 // =============================================================================
 

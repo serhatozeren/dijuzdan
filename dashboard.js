@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
+// DiJüzdan v1.5.1 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
 // 12 aylık gelir/gider grafiği, kategori dağılımı, yaklaşan ödeme uyarıları,
 // aylık içgörüler, banka hesapları, "Alırsam Ne Olur?" simülatörü ve
 // Tek Tıkla Aylık Finansal Karne (PDF / Yazdır)

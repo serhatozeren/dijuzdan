@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
+// DiJüzdan v1.5.1 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
 // Beklenen gelirler, kısmi tahsilat, planlı/sabit ödemeler ve geçen ay aktarımı
 // =============================================================================
 

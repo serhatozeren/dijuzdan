@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Geri Bildirim (Feedback) Modülü (feedback.js)
+// DiJüzdan v1.5.1 — Geri Bildirim (Feedback) Modülü (feedback.js)
 // Kullanıcıların hata bildirimi, özellik önerisi ve yıldızlı puan göndermesini sağlar.
 // Supabase 'dijuzdan_feedback' tablosuna yazar ve cihazda gönderim geçmişi tutar.
 // =============================================================================

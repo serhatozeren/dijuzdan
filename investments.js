@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Yatırım Portföyü Ekranı Modülü (investments.js)
+// DiJüzdan v1.5.1 — Yatırım Portföyü Ekranı Modülü (investments.js)
 // Kasa dışı yatırım varlıkları, portföy dağılım donut grafiği ve kâr/zarar
 // =============================================================================
 

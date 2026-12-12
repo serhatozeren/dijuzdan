@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Kredi Kartları Modülü (cards.js)
+// DiJüzdan v1.5.1 — Kredi Kartları Modülü (cards.js)
 // 18 Gradient Kart Teması, Canlı Önizleme, Faizli Taksit Hesaplama,
 // Ekstre Ödeme + Dönem Kapatma & Taksit İlerletme ve Geri Al (Undo) Desteği
 // =============================================================================

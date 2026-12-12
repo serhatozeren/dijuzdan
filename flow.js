@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5 — Günlük Akış Ekranı Modülü (flow.js)
+// DiJüzdan v1.5.1 — Günlük Akış Ekranı Modülü (flow.js)
 // Harcama ısı haritası takvimi, odak kaybetmeyen arama ve filtreleme
 // =============================================================================
 
