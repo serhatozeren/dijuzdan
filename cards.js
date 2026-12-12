@@ -39,7 +39,7 @@ function computeCardExpenseTotals(exp) {
 // Kredi kartının toplam kullanılan limit, kalan limit ve bu dönem borcu hesabı
 function computeCardStats(card) {
   const exps = appState.data.cardExpenses.filter((e) => e.cardId === card.id);
-  let usedLimit = 0;
+  let rawUsedLimit = 0;
   let currentPeriodPrincipal = 0;
   let currentPeriodInterest = 0;
   let activeCount = 0;
@@ -48,14 +48,14 @@ function computeCardStats(card) {
     const calc = computeCardExpenseTotals(e);
     if (!calc.isClosed) {
       activeCount++;
-      usedLimit += calc.remainingTotal;
+      rawUsedLimit += calc.remainingTotal;
       currentPeriodPrincipal += calc.monthlyPrincipal;
       currentPeriodInterest += calc.monthlyInterest;
     }
   });
 
   const paid = Math.max(0, Number(card.paidAmount) || 0);
-  const netUsedLimit = Math.max(0, Math.round((usedLimit - paid) * 100) / 100);
+  const netUsedLimit = Math.max(0, Math.round((rawUsedLimit - paid) * 100) / 100);
   const availableLimit = Math.max(0, Math.round(((Number(card.limit) || 0) - netUsedLimit) * 100) / 100);
   const periodDueTotal = Math.max(
     0,
@@ -65,6 +65,7 @@ function computeCardStats(card) {
   return {
     exps,
     activeCount,
+    rawUsedLimit: Math.round(rawUsedLimit * 100) / 100,
     usedLimit: netUsedLimit,
     availableLimit,
     usagePct: card.limit > 0 ? Math.min(100, Math.round((netUsedLimit / card.limit) * 100)) : 0,
@@ -605,6 +606,8 @@ function deleteCardExpense(id) {
 // =============================================================================
 // EKSTRE ÖDEME & DÖNEM KAPATMA / TAKSİT İLERLETME (v1.1)
 // =============================================================================
+// EKSTRE ÖDEME, DÖNEM KAPATMA & TÜM BORCU TEK SEFERDE KAPATMA (v1.1)
+// =============================================================================
 function openPayCardModal(cardId) {
   const card = appState.data.creditCards.find((c) => c.id === cardId);
   if (!card) return;
@@ -612,18 +615,58 @@ function openPayCardModal(cardId) {
   const banks = appState.data.bankAccounts;
   const root = document.getElementById('modal-root');
 
+  // Bu dönem borcu kalmadıysa ama gelecek taksit borcu varsa varsayılanı "Tüm Borcu Kapat" yap
+  const defaultMode = st.periodDueTotal > 0 ? 'period' : st.usedLimit > 0 ? 'full' : 'partial';
+  const defaultAmount =
+    defaultMode === 'period' ? st.periodDueTotal : defaultMode === 'full' ? st.usedLimit : 0;
+
   root.innerHTML = `
-    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div class="w-full max-w-md kf-card p-6 shadow-2xl">
-        <div class="flex items-center justify-between mb-4">
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl my-auto">
+        <div class="flex items-center justify-between mb-3">
           <h3 class="font-bold text-lg">${escapeHTML(card.name)} — Ekstre Öde</h3>
           <button onclick="closeModal()" class="p-1.5 kf-text-muted">✕</button>
         </div>
-        <p class="text-xs kf-text-sec mb-4">Ödeme yaptığında tutar seçtiğin hesaptan düşülür ve kart limitin geri açılır.</p>
+
+        ${st.usedLimit <= 0 ? `
+          <div class="p-4 rounded-xl kf-badge-emerald text-xs font-medium mb-4">
+            Bu kartta şu an ödenecek açık borç görünmüyor.
+          </div>
+        ` : `
+          <!-- HIZLI TUTAR SEÇİCİLER (DÖNEM BORCU / TÜM BORÇ) -->
+          <div class="grid grid-cols-2 gap-2 mb-4">
+            <button
+              type="button"
+              onclick="selectPayCardPreset('${card.id}', 'period')"
+              class="p-3 rounded-xl kf-subtle text-left hover:opacity-90 transition-opacity"
+            >
+              <div class="text-[11px] kf-text-muted">Bu Dönem Borcu</div>
+              <div class="font-mono-num font-bold text-sm kf-text-amber mt-0.5">${fmtDisplay(st.periodDueTotal)}</div>
+            </button>
+            <button
+              type="button"
+              onclick="selectPayCardPreset('${card.id}', 'full')"
+              class="p-3 rounded-xl kf-subtle text-left hover:opacity-90 transition-opacity"
+              style="border-color: var(--accent-emerald);"
+            >
+              <div class="text-[11px] kf-text-muted">Tüm Borç (Taksitler Dahil)</div>
+              <div class="font-mono-num font-bold text-sm kf-text-emerald mt-0.5">${fmtDisplay(st.usedLimit)}</div>
+            </button>
+          </div>
+        `}
+
         <form onsubmit="confirmPayCard(event, '${card.id}')" class="space-y-3.5">
           <div>
             <label class="block text-xs kf-text-sec mb-1">Ödenecek Tutar (₺)</label>
-            <input id="pc-amount" type="text" required value="${st.periodDueTotal.toFixed(2)}" class="w-full px-3.5 py-2 text-base font-mono-num font-bold kf-input" />
+            <input
+              id="pc-amount"
+              type="text"
+              required
+              value="${defaultAmount > 0 ? defaultAmount.toFixed(2) : ''}"
+              oninput="onPayCardAmountInput('${card.id}')"
+              placeholder="0,00"
+              class="w-full px-3.5 py-2 text-base font-mono-num font-bold kf-input"
+            />
           </div>
 
           ${appState.data.settings.showBankAccounts && banks.length > 0 ? `
@@ -636,13 +679,32 @@ function openPayCardModal(cardId) {
             </div>
           ` : ''}
 
-          <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
-            <input id="pc-close-period" type="checkbox" checked class="w-4 h-4 mt-0.5 rounded shrink-0" />
-            <div class="text-xs">
-              <div class="font-semibold">Dönemi Kapat & Taksitleri 1 Ay İlerlet</div>
-              <div class="kf-text-muted mt-0.5">Tek çekim harcamalar kapanır, aktif taksitler otomatik olarak 1 ay ilerler (örn. 1/4 → 2/4).</div>
-            </div>
-          </label>
+          <!-- ÖDEME TÜRÜ SEÇİMİ -->
+          <div class="space-y-2">
+            <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
+              <input type="radio" name="pc-mode" value="period" ${defaultMode === 'period' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <div class="text-xs">
+                <div class="font-semibold">Dönemi Kapat & Taksitleri 1 Ay İlerlet</div>
+                <div class="kf-text-muted mt-0.5">Tek çekimler kapanır, aktif taksitler 1 ay ilerler (örn. 1/4 → 2/4). Fazla ödenen tutar kalan borçtan düşer.</div>
+              </div>
+            </label>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
+              <input type="radio" name="pc-mode" value="full" ${defaultMode === 'full' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <div class="text-xs">
+                <div class="font-semibold kf-text-emerald">Tüm Borcu Kapat (Gelecek Taksitler Dahil)</div>
+                <div class="kf-text-muted mt-0.5">Karttaki tüm açık harcama ve taksitler tamamen kapanır, kart borcu 0 ₺ olur.</div>
+              </div>
+            </label>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
+              <input type="radio" name="pc-mode" value="partial" ${defaultMode === 'partial' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <div class="text-xs">
+                <div class="font-semibold">Kısmi Ödeme (Dönemi Kapatma)</div>
+                <div class="kf-text-muted mt-0.5">Taksitleri ilerletmeden sadece ödediğin tutar kadar borcu azaltır ve limiti açar.</div>
+              </div>
+            </label>
+          </div>
 
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
@@ -654,6 +716,31 @@ function openPayCardModal(cardId) {
   `;
 }
 
+// Hızlı tutar kartlarına basıldığında tutarı ve ilgili ödeme modunu otomatik seçer
+function selectPayCardPreset(cardId, mode) {
+  const card = appState.data.creditCards.find((c) => c.id === cardId);
+  if (!card) return;
+  const st = computeCardStats(card);
+  const amountEl = document.getElementById('pc-amount');
+  const radio = document.querySelector(`input[name="pc-mode"][value="${mode}"]`);
+  if (amountEl) {
+    amountEl.value = (mode === 'full' ? st.usedLimit : st.periodDueTotal).toFixed(2);
+  }
+  if (radio) radio.checked = true;
+}
+
+// Kullanıcı tutarı elle toplam borç kadar (veya fazlası) yazarsa otomatik "Tüm Borcu Kapat" seçeneğini işaretler
+function onPayCardAmountInput(cardId) {
+  const card = appState.data.creditCards.find((c) => c.id === cardId);
+  if (!card) return;
+  const st = computeCardStats(card);
+  const entered = evaluateMathExpression(document.getElementById('pc-amount')?.value) || 0;
+  if (st.usedLimit > 0 && entered >= st.usedLimit - 0.01) {
+    const fullRadio = document.querySelector('input[name="pc-mode"][value="full"]');
+    if (fullRadio) fullRadio.checked = true;
+  }
+}
+
 function confirmPayCard(e, cardId) {
   e.preventDefault();
   const card = appState.data.creditCards.find((c) => c.id === cardId);
@@ -663,8 +750,15 @@ function confirmPayCard(e, cardId) {
     return;
   }
 
+  const st = computeCardStats(card);
   const bankId = document.getElementById('pc-bank')?.value || null;
-  const closePeriod = Boolean(document.getElementById('pc-close-period')?.checked);
+  let mode = document.querySelector('input[name="pc-mode"]:checked')?.value || 'period';
+
+  // Ödenen tutar kartın toplam kalan borcunu karşılıyorsa (tüm borç ödendiyse) tüm harcama & taksitleri kapat
+  const paysAllDebt = st.usedLimit > 0 && amount >= st.usedLimit - 0.01;
+  if (paysAllDebt) {
+    mode = 'full';
+  }
 
   pushUndoSnapshot();
 
@@ -672,23 +766,36 @@ function confirmPayCard(e, cardId) {
     id: uid(),
     kind: 'expense',
     status: 'realized',
-    title: `${card.name} Ekstre Ödemesi`,
+    title: mode === 'full' ? `${card.name} — Tüm Borç Kapatma` : `${card.name} Ekstre Ödemesi`,
     amount,
     currency: 'TRY',
     rateToTRY: 1,
     date: getTodayISO(),
     category: 'Kart Ödemesi',
     bankAccountId: bankId,
-    cardPaymentCardId: closePeriod ? null : card.id,
+    cardPaymentCardId: mode === 'partial' ? card.id : null,
     tags: ['kredi-kartı'],
-    note: closePeriod ? 'Dönem kapatıldı ve taksitler 1 ay ilerletildi' : 'Kısmi ekstre ödemesi'
+    note:
+      mode === 'full'
+        ? 'Kartın tüm borcu ve gelecek taksitleri tek seferde kapatıldı'
+        : mode === 'period'
+        ? 'Dönem kapatıldı ve taksitler 1 ay ilerletildi'
+        : 'Kısmi ekstre ödemesi'
   };
 
   appState.data.transactions.unshift(paymentTx);
   applyTxToBankBalance(paymentTx, 1);
 
-  if (closePeriod) {
-    // Bu kartın tüm açık tek çekimlerini kapat ve aktif taksitlerini 1 ay ilerlet
+  if (mode === 'full') {
+    // Karttaki tüm açık tek çekim ve taksitli harcamaları tamamen kapat
+    appState.data.cardExpenses.forEach((exp) => {
+      if (exp.cardId !== card.id) return;
+      exp.paidInstallments = Math.max(1, Number(exp.installments) || 1);
+    });
+    card.paidAmount = 0;
+  } else if (mode === 'period') {
+    // Açık harcamaların taksitini 1 ay ilerlet; dönem borcundan fazla ödenen tutar varsa kalan borç için koru
+    const surplus = Math.max(0, Math.round((amount - st.periodDueTotal) * 100) / 100);
     appState.data.cardExpenses.forEach((exp) => {
       if (exp.cardId !== card.id) return;
       const inst = Math.max(1, Number(exp.installments) || 1);
@@ -697,18 +804,30 @@ function confirmPayCard(e, cardId) {
         exp.paidInstallments = paidInst + 1;
       }
     });
-    card.paidAmount = 0;
+    card.paidAmount = surplus;
   } else {
-    card.paidAmount = Math.round(((Number(card.paidAmount) || 0) + amount) * 100) / 100;
+    // Kısmi ödeme: toplam ödenen tutar tüm borca ulaşırsa harcamaları otomatik kapat
+    const newPaid = Math.round(((Number(card.paidAmount) || 0) + amount) * 100) / 100;
+    if (st.rawUsedLimit > 0 && newPaid >= st.rawUsedLimit - 0.01) {
+      appState.data.cardExpenses.forEach((exp) => {
+        if (exp.cardId !== card.id) return;
+        exp.paidInstallments = Math.max(1, Number(exp.installments) || 1);
+      });
+      card.paidAmount = 0;
+    } else {
+      card.paidAmount = newPaid;
+    }
   }
 
   persist();
   closeModal();
   renderApp();
   showToast(
-    closePeriod
+    mode === 'full'
+      ? `${fmtDisplay(amount)} ödendi, kartın tüm borcu ve taksitleri kapatıldı!`
+      : mode === 'period'
       ? `${fmtDisplay(amount)} ödendi, dönem kapatıldı ve taksitler ilerletildi!`
-      : `${fmtDisplay(amount)} ekstre ödemesi kaydedildi.`,
+      : `${fmtDisplay(amount)} kısmi ödeme kaydedildi.`,
     'success',
     { allowUndo: true }
   );
