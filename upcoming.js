@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
+// DiJüzdan v1.5 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
 // Beklenen gelirler, kısmi tahsilat, planlı/sabit ödemeler ve geçen ay aktarımı
 // =============================================================================
 
@@ -45,10 +45,10 @@ function renderUpcomingIncome(container, metrics) {
                     </div>
                     <div class="text-xs kf-text-muted mt-1">Beklenen: ${formatDateTR(tx.date)} • ${escapeHTML(tx.category)}</div>
                   </div>
-                  <div class="flex items-center justify-between sm:justify-end gap-2.5">
-                    <div class="font-mono-num font-bold text-sm kf-text-danger">-${formatMoney(tx.amount, tx.currency)}</div>
-                    <button onclick="exportUpcomingExpenseToICS('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Takvime (.ics) Aktar">Takvim</button>
-                    <button onclick="payExpense('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-danger);">✓ Ödendi</button>
+                  <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
+                    <div class="font-mono-num font-bold text-sm kf-text-emerald">+${formatMoney(tx.amount, tx.currency)}</div>
+                    <button onclick="openPartialCollectModal('${tx.id}')" class="px-2.5 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold">Kısmi Tahsilat</button>
+                    <button onclick="collectIncome('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-emerald);">✓ Tahsil Edildi</button>
                     <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
                     <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
                   </div>
@@ -205,9 +205,9 @@ function renderUpcomingExpense(container, metrics) {
                 <div>
                   <div class="font-medium text-sm">${escapeHTML(tx.title)}</div>
                   <div class="text-xs kf-text-muted mt-1">Vade: ${formatDateTR(tx.date)} • ${escapeHTML(tx.category)}</div>
-                </div>
-                <div class="flex items-center justify-between sm:justify-end gap-2.5">
+                <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
                   <div class="font-mono-num font-bold text-sm kf-text-danger">-${formatMoney(tx.amount, tx.currency)}</div>
+                  <button onclick="exportUpcomingExpenseToICS('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Takvime (.ics) Aktar">Takvim</button>
                   <button onclick="payExpense('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-danger);">✓ Ödendi</button>
                   <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
                   <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
