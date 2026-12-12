@@ -177,7 +177,7 @@ function buildNetWorthTimelineHTML(months12, currentMetrics) {
           ${pts.map((p) => `
             <g
               class="cursor-pointer"
-              onclick="selectDashboardMonth(${p.idx})"
+              onclick="selectDashboardMonthFromPoint(event, ${p.idx})"
               onmouseenter="onNetWorthPointHover(event, ${p.idx})"
               onmousemove="moveGlassTooltip(event)"
               onmouseleave="hideGlassTooltip()"
@@ -185,7 +185,14 @@ function buildNetWorthTimelineHTML(months12, currentMetrics) {
               <circle
                 cx="${p.x}"
                 cy="${p.y}"
-                r="${p.isSelected ? '6' : '4'}"
+                r="18"
+                fill="transparent"
+                stroke="transparent"
+              />
+              <circle
+                cx="${p.x}"
+                cy="${p.y}"
+                r="${p.isSelected ? '6.5' : '4.5'}"
                 fill="${p.isSelected ? 'var(--accent-emerald)' : 'var(--bg-card)'}"
                 stroke="var(--accent-primary)"
                 stroke-width="2.5"
@@ -1122,19 +1129,44 @@ function selectDashboardMonth(idx) {
   renderDashboardPreservingScroll();
 }
 
-function renderDashboardPreservingScroll() {
+function selectDashboardMonthFromPoint(event, idx) {
+  if (event && typeof event.stopPropagation === 'function') {
+    event.stopPropagation();
+  }
+  hideGlassTooltip();
+  appState.selectedMonthIndex = idx;
+  renderDashboardPreservingScroll(true);
+}
+
+function renderDashboardPreservingScroll(keepNetWorthInView = false) {
   const scrollY = window.scrollY;
   const scroller = document.getElementById('monthly-chart-scroll');
   const prevChartScrollLeft = scroller ? scroller.scrollLeft : null;
+  const nwCard = document.getElementById('kf-networth-timeline-card');
+  const nwTopBefore = nwCard ? nwCard.getBoundingClientRect().top : null;
 
   renderApp();
 
   requestAnimationFrame(() => {
-    window.scrollTo({ top: scrollY, behavior: 'instant' });
-    const nextScroller = document.getElementById('monthly-chart-scroll');
-    if (nextScroller && prevChartScrollLeft !== null) {
-      nextScroller.scrollLeft = prevChartScrollLeft;
-    }
+    requestAnimationFrame(() => {
+      if (keepNetWorthInView && nwTopBefore !== null) {
+        const nextNwCard = document.getElementById('kf-networth-timeline-card');
+        if (nextNwCard) {
+          const nwTopAfter = nextNwCard.getBoundingClientRect().top;
+          const delta = nwTopAfter - nwTopBefore;
+          window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: 'instant' });
+        } else {
+          window.scrollTo({ top: scrollY, behavior: 'instant' });
+        }
+      } else {
+        window.scrollTo({ top: scrollY, behavior: 'instant' });
+      }
+
+      const nextScroller = document.getElementById('monthly-chart-scroll');
+      if (nextScroller && prevChartScrollLeft !== null) {
+        nextScroller.scrollLeft = prevChartScrollLeft;
+      }
+    });
   });
 }
 function toggleNetWorthTimelineModule(checked) {
