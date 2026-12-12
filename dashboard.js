@@ -388,8 +388,10 @@ function renderDashboard(container, metrics) {
   window.__dashCatTotal = totalCatTRY;
 
   const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
-  const totalAssetSub =
-    metrics.kumbaraTotalTRY > 0
+  const netWorthSub =
+    metrics.totalCardDebtTRY > 0
+      ? `Brüt: ${fmtDisplay(metrics.toplamVarlikTRY)} • Kart borcu: -${fmtDisplay(metrics.totalCardDebtTRY)}`
+      : metrics.kumbaraTotalTRY > 0
       ? `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım + ${fmtDisplay(metrics.kumbaraTotalTRY)} kumbara`
       : `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım`;
 
@@ -430,11 +432,11 @@ function renderDashboard(container, metrics) {
 
         <div class="kf-card p-5">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-medium kf-text-sec">Toplam Varlık</span>
+            <span class="text-xs font-medium kf-text-sec">Net Değer (Varlık)</span>
             <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="trending-up" class="w-4 h-4"></i></span>
           </div>
-          <div class="text-2xl font-bold font-mono-num mt-2 kf-text-accent">${fmtDisplay(metrics.toplamVarlikTRY)}</div>
-          <div class="text-xs kf-text-muted mt-1.5 truncate">${totalAssetSub}</div>
+          <div class="text-2xl font-bold font-mono-num mt-2 ${metrics.netDegerTRY >= 0 ? 'kf-text-accent' : 'kf-text-danger'}">${fmtDisplay(metrics.netDegerTRY)}</div>
+          <div class="text-xs kf-text-muted mt-1.5 truncate">${netWorthSub}</div>
         </div>
       </div>
 

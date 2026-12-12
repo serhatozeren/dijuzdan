@@ -259,6 +259,14 @@ function fmtDisplay(amountTRY, ignorePrivacy = false) {
   return formatMoney(convertFromTRY(amountTRY, target), target, ignorePrivacy);
 }
 
+function formatPercentTR(rate, maxDecimals = 2) {
+  const safe = Number.isFinite(Number(rate)) ? Number(rate) : 0;
+  return new Intl.NumberFormat('tr-TR', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDecimals
+  }).format(safe);
+}
+
 // Donut grafik merkezi için sıkışma önleyici akıllı tutar biçimlendirici
 function formatDonutCenter(amountTRY) {
   const target = appState.data?.settings?.displayCurrency || 'TRY';
@@ -806,7 +814,9 @@ function applyTxToBankBalance(tx, sign = 1) {
 }
 
 function computeMetrics() {
-  const { transactions, bankAccounts, investments, savingsGoals, settings } = appState.data;
+  const { transactions, bankAccounts, creditCards, investments, savingsGoals, subscriptions, settings } = appState.data;
+  const now = new Date();
+  const todayDay = now.getDate();
   const currentMonth = getMonthKey(getTodayISO());
   let realizedIncomeTRY = 0;
   let realizedExpenseTRY = 0;
@@ -814,6 +824,7 @@ function computeMetrics() {
   let muhtemelGelecekTRY = 0;
   let currentMonthGidecekTRY = 0;
   let allPendingGidecekTRY = 0;
+  const paidSubTitlesThisMonth = new Set();
 
   transactions.forEach((tx) => {
     if (tx.kind === 'transfer') return; // Transferler gelir/gider toplamlarını etkilemez
@@ -823,6 +834,9 @@ function computeMetrics() {
       realizedIncomeTRY += valTRY;
     } else if (tx.status === 'realized' && tx.kind === 'expense') {
       realizedExpenseTRY += valTRY;
+      if (txMonth === currentMonth) {
+        paidSubTitlesThisMonth.add(String(tx.title || '').toLowerCase());
+      }
     } else if (tx.status === 'pending' && tx.kind === 'upcoming_income') {
       if (tx.certainty === 'muhtemel') muhtemelGelecekTRY += valTRY;
       else kesinGelecekTRY += valTRY;
@@ -831,6 +845,22 @@ function computeMetrics() {
       if (txMonth <= currentMonth) currentMonthGidecekTRY += valTRY;
     }
   });
+
+  // Bu ay içinde yenileme günü henüz gelmemiş ve bu ay henüz ödenmemiş aktif abonelikleri de dahil et
+  let currentMonthSubsTRY = 0;
+  (subscriptions || []).forEach((sub) => {
+    if (sub.active === false) return;
+    if (sub.cycle === 'yearly') return;
+    const billingDay = Math.min(31, Math.max(1, Number(sub.billingDay) || 1));
+    const alreadyPaid = paidSubTitlesThisMonth.has(`${String(sub.name || '').toLowerCase()} (abonelik)`);
+    if (billingDay >= todayDay && !alreadyPaid) {
+      const subTRY = (Number(sub.amount) || 0) * getCurrencyRate(sub.currency || 'TRY');
+      currentMonthSubsTRY += subTRY;
+    }
+  });
+
+  currentMonthGidecekTRY = Math.round((currentMonthGidecekTRY + currentMonthSubsTRY) * 100) / 100;
+  allPendingGidecekTRY = Math.round((allPendingGidecekTRY + currentMonthSubsTRY) * 100) / 100;
 
   const banksTotalTRY = bankAccounts.reduce(
     (sum, b) => sum + (Number(b.balance) || 0) * getCurrencyRate(b.currency),
@@ -852,7 +882,14 @@ function computeMetrics() {
     (s, g) => s + Math.max(0, Number(g.currentAmount) || 0),
     0
   );
+  let totalCardDebtTRY = 0;
+  if (typeof computeCardStats === 'function') {
+    (creditCards || []).forEach((card) => {
+      totalCardDebtTRY += computeCardStats(card).usedLimit || 0;
+    });
+  }
   const toplamVarlikTRY = mevcutKasaTRY + yatirimDegerTRY + kumbaraTotalTRY;
+  const netDegerTRY = Math.round((toplamVarlikTRY - totalCardDebtTRY) * 100) / 100;
 
   return {
     currentMonth,
@@ -860,6 +897,7 @@ function computeMetrics() {
     banksTotalTRY,
     kesinGelecekTRY,
     muhtemelGelecekTRY,
+    currentMonthSubsTRY,
     currentMonthGidecekTRY,
     allPendingGidecekTRY,
     netKullanilabilirTRY,
@@ -867,7 +905,9 @@ function computeMetrics() {
     gunlukLimitTRY,
     yatirimDegerTRY,
     kumbaraTotalTRY,
-    toplamVarlikTRY
+    totalCardDebtTRY,
+    toplamVarlikTRY,
+    netDegerTRY
   };
 }
 
