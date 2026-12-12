@@ -1,0 +1,1229 @@
+// =============================================================================
+// DiJüzdan v1.5 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
+// 12 aylık gelir/gider grafiği, kategori dağılımı, yaklaşan ödeme uyarıları,
+// aylık içgörüler, banka hesapları, "Alırsam Ne Olur?" simülatörü ve
+// Tek Tıkla Aylık Finansal Karne (PDF / Yazdır)
+// =============================================================================
+
+function get12MonthsWindow() {
+  const now = new Date();
+  const arr = [];
+  for (let idx = 0; idx < 12; idx++) {
+    const offset = idx - 9; // -9 .. +2 (index 9 = bu ay)
+    const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    const key = getMonthKey(toISODate(d));
+    let inc = 0;
+    let exp = 0;
+
+    appState.data.transactions.forEach((tx) => {
+      if (tx.status !== 'realized' || tx.kind === 'transfer' || getMonthKey(tx.date) !== key) return;
+      const v = getAmountTRY(tx);
+      if (tx.kind === 'income') inc += v;
+      else if (tx.kind === 'expense') exp += v;
+    });
+
+    arr.push({
+      idx,
+      offset,
+      key,
+      shortLabel: `${MONTHS_TR[d.getMonth()].slice(0, 3)} ${String(d.getFullYear()).slice(2)}`,
+      fullLabel: formatMonthKeyTR(key),
+      inc,
+      exp,
+      net: inc - exp
+    });
+  }
+  return arr;
+}
+
+function get12MonthsNetWorthSeries(months12, currentMetrics) {
+  const { transactions, investments, savingsGoals, creditCards } = appState.data;
+  const currentMonthKey = getMonthKey(getTodayISO());
+  const selIdx = Math.max(0, Math.min(11, Number(appState.selectedMonthIndex) || 9));
+  const selKey = months12[selIdx]?.key || currentMonthKey;
+
+  const yatirimTRY = (investments || []).reduce(
+    (s, inv) => s + (Number(inv.quantity) || 0) * (Number(inv.currentPrice) || 0),
+    0
+  );
+  const kumbaraTRY = (savingsGoals || []).reduce(
+    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0),
+    0
+  );
+  let cardDebtTRY = 0;
+  if (typeof computeCardStats === 'function') {
+    (creditCards || []).forEach((card) => {
+      cardDebtTRY += computeCardStats(card).usedLimit || 0;
+    });
+  }
+
+  // Seçili aya kadarki kümülatif gelir/gider farkından aylık net varlık serisi üretir
+  let runningCashDeltaTRY = 0;
+  const byMonthKey = {};
+
+  (transactions || []).forEach((tx) => {
+    if (tx.status !== 'realized' || tx.kind === 'transfer') return;
+    const mk = getMonthKey(tx.date);
+    if (!byMonthKey[mk]) byMonthKey[mk] = 0;
+    const v = getAmountTRY(tx);
+    if (tx.kind === 'income') byMonthKey[mk] += v;
+    else if (tx.kind === 'expense') byMonthKey[mk] -= v;
+  });
+
+  // Referans noktası olarak mevcut kasanın bu ay sonundaki konumunu baz al
+  const baseCashAtCurrentTRY = Number(currentMetrics?.mevcutKasaTRY) || 0;
+  const sortedAllMonthKeys = Object.keys(byMonthKey).sort();
+  let cumulativeUpToCurrent = 0;
+  sortedAllMonthKeys.forEach((mk) => {
+    if (mk <= currentMonthKey) cumulativeUpToCurrent += byMonthKey[mk];
+  });
+  const impliedInitialCashTRY = baseCashAtCurrentTRY - cumulativeUpToCurrent;
+
+  const series = [];
+  let runningDelta = 0;
+  const allKnownBeforeStart = sortedAllMonthKeys.filter((mk) => mk < (months12[0]?.key || ''));
+  allKnownBeforeStart.forEach((mk) => {
+    runningDelta += byMonthKey[mk];
+  });
+
+  months12.forEach((m) => {
+    runningDelta += byMonthKey[m.key] || 0;
+    const estimatedCashTRY = impliedInitialCashTRY + runningDelta;
+    const netWorthTRY = Math.round((estimatedCashTRY + yatirimTRY + kumbaraTRY - cardDebtTRY) * 100) / 100;
+    series.push({
+      idx: m.idx,
+      key: m.key,
+      shortLabel: m.shortLabel,
+      fullLabel: m.fullLabel,
+      netWorthTRY,
+      isSelected: m.key === selKey
+    });
+  });
+
+  return series;
+}
+
+function buildNetWorthTimelineHTML(months12, currentMetrics) {
+  if (appState.data?.settings?.showNetWorthTimeline === false) return '';
+  const series = get12MonthsNetWorthSeries(months12, currentMetrics);
+  if (!series.length) return '';
+
+  const values = series.map((s) => s.netWorthTRY);
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = Math.max(1, maxVal - minVal);
+  const padY = span * 0.14;
+  const yMin = minVal - padY;
+  const yMax = maxVal + padY;
+  const yRange = Math.max(1, yMax - yMin);
+
+  const svgW = 680;
+  const svgH = 170;
+  const leftPad = 18;
+  const rightPad = 18;
+  const topPad = 18;
+  const bottomPad = 24;
+  const plotW = svgW - leftPad - rightPad;
+  const plotH = svgH - topPad - bottomPad;
+
+  const pts = series.map((s, i) => {
+    const x = leftPad + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
+    const y = topPad + (1 - (s.netWorthTRY - yMin) / yRange) * plotH;
+    return { ...s, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+  });
+
+  const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x} ${topPad + plotH} L ${pts[0].x} ${topPad + plotH} Z`;
+
+  const selPoint = pts.find((p) => p.isSelected) || pts[pts.length - 1];
+  const prevPoint = selPoint.idx > 0 ? pts[selPoint.idx - 1] : null;
+  const changeFromPrev = prevPoint ? selPoint.netWorthTRY - prevPoint.netWorthTRY : 0;
+
+  window.__dashNetWorthSeries = pts;
+
+  return `
+    <div id="kf-networth-timeline-card" class="kf-card p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="activity" class="w-4 h-4"></i></span>
+          <div>
+            <h3 class="font-semibold text-sm sm:text-base">Net Varlık Zaman Çizelgesi</h3>
+            <p class="text-xs kf-text-muted">Kasa + Yatırım + Kumbara − Kredi Kartı Borçları (12 Aylık Seyir)</p>
+          </div>
+        </div>
+        <div class="text-left sm:text-right min-w-[155px]">
+          <div class="text-[11px] kf-text-muted">${escapeHTML(selPoint.fullLabel)} Net Varlık</div>
+          <div class="text-base font-extrabold font-mono-num kf-text-accent">${fmtDisplay(selPoint.netWorthTRY)}</div>
+          <div class="text-[11px] font-mono-num min-h-[16px] ${prevPoint ? (changeFromPrev >= 0 ? 'kf-text-emerald' : 'kf-text-danger') : 'kf-text-muted'}">
+            ${prevPoint ? `Önceki aya göre: ${changeFromPrev >= 0 ? '+' : ''}${fmtDisplay(changeFromPrev)}` : 'İlk kayıt ayı'}
+          </div>
+        </div>
+      </div>
+
+      <div class="w-full overflow-x-auto">
+        <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full min-w-[440px] h-44 select-none">
+          <defs>
+            <linearGradient id="nw-area-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.24" />
+              <stop offset="100%" stop-color="var(--accent-primary)" stop-opacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          <line x1="${leftPad}" y1="${topPad + plotH}" x2="${svgW - rightPad}" y2="${topPad + plotH}" stroke="var(--border-color)" stroke-width="1" />
+
+          <path d="${areaPath}" fill="url(#nw-area-grad)" />
+          <path d="${linePath}" fill="none" stroke="var(--accent-primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+          ${pts.map((p) => `
+            <g
+              class="cursor-pointer"
+              onclick="selectDashboardMonth(${p.idx})"
+              onmouseenter="onNetWorthPointHover(event, ${p.idx})"
+              onmousemove="moveGlassTooltip(event)"
+              onmouseleave="hideGlassTooltip()"
+            >
+              <circle
+                cx="${p.x}"
+                cy="${p.y}"
+                r="${p.isSelected ? '6' : '4'}"
+                fill="${p.isSelected ? 'var(--accent-emerald)' : 'var(--bg-card)'}"
+                stroke="var(--accent-primary)"
+                stroke-width="2.5"
+              />
+              <text
+                x="${p.x}"
+                y="${svgH - 5}"
+                text-anchor="middle"
+                font-size="10"
+                fill="${p.isSelected ? 'var(--accent-primary)' : 'var(--text-muted)'}"
+                font-weight="${p.isSelected ? '700' : '500'}"
+                font-family="JetBrains Mono, monospace"
+              >${escapeHTML(p.shortLabel)}</text>
+            </g>
+          `).join('')}
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
+function onNetWorthPointHover(event, idx) {
+  const pt = window.__dashNetWorthSeries?.[idx];
+  if (!pt) return;
+  const prev = idx > 0 ? window.__dashNetWorthSeries?.[idx - 1] : null;
+  const diff = prev ? pt.netWorthTRY - prev.netWorthTRY : null;
+
+  showGlassTooltip(
+    event,
+    `
+      <div class="text-xs font-bold mb-1">${escapeHTML(pt.fullLabel)}</div>
+      <div class="space-y-1 text-[11px] font-mono-num">
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Net Varlık:</span><strong class="kf-text-accent">${fmtDisplay(pt.netWorthTRY)}</strong></div>
+        ${diff !== null ? `<div class="flex justify-between gap-4 border-t kf-divider pt-1 mt-1"><span class="kf-text-sec">Aylık Değişim:</span><strong class="${diff >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${diff >= 0 ? '+' : ''}${fmtDisplay(diff)}</strong></div>` : ''}
+      </div>
+    `
+  );
+}
+
+function renderDashboard(container, metrics) {
+  const { transactions, bankAccounts, categoryLimits, settings } = appState.data;
+  const months12 = get12MonthsWindow();
+  const selMonth = months12[appState.selectedMonthIndex] || months12[9];
+  const maxBarVal = Math.max(1000, ...months12.flatMap((m) => [m.inc, m.exp]));
+
+  // Seçili ayın kategori harcamaları (transferler hariç)
+  const catMap = {};
+  transactions.forEach((tx) => {
+    if (tx.status === 'realized' && tx.kind === 'expense' && getMonthKey(tx.date) === selMonth.key) {
+      catMap[tx.category] = (catMap[tx.category] || 0) + getAmountTRY(tx);
+    }
+  });
+  const catList = Object.entries(catMap)
+    .map(([name, valueTRY]) => ({ name, valueTRY, limitTRY: categoryLimits[name] || 0 }))
+    .sort((a, b) => b.valueTRY - a.valueTRY);
+  const totalCatTRY = catList.reduce((s, c) => s + c.valueTRY, 0);
+  const catCenter = formatDonutCenter(totalCatTRY);
+
+  // Demo verileri aktifse tek dokunuşla temizleme bandı
+  const demoBannerHTML = settings.isDemoData
+    ? `
+      <div class="kf-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style="border-color: var(--accent-primary); background-color: var(--accent-soft);">
+        <div class="flex items-start gap-2.5">
+          <span class="p-2 rounded-xl kf-btn-primary shrink-0"><i data-lucide="sparkles" class="w-4 h-4"></i></span>
+          <div>
+            <div class="font-semibold text-sm">Örnek (Demo) Verilerle Görüntülüyorsun</div>
+            <div class="text-xs kf-text-sec mt-0.5">Uygulamayı incelediysen tek dokunuşla demo kayıtlarını temizleyip kendi bütçenle sıfırdan başlayabilirsin.</div>
+          </div>
+        </div>
+        <button onclick="handleClearDataRequest()" class="px-4 py-2 rounded-xl kf-btn-primary text-xs font-semibold shrink-0 flex items-center justify-center gap-1.5">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Demo Verilerini Temizle
+        </button>
+      </div>
+    `
+    : '';
+
+  const upcomingAlertsHTML = buildUpcomingAlertsHTML();
+  const monthlyInsightsHTML = buildMonthlyInsightsHTML(selMonth, catList, totalCatTRY);
+  const savingsSectionHTML = typeof buildSavingsGoalsHTML === 'function' ? buildSavingsGoalsHTML(metrics) : '';
+
+  // Opsiyonel Banka Hesapları Modülü (+ Transfer Butonu)
+  const bankSectionHTML = settings.showBankAccounts
+    ? `
+      <div class="kf-card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div class="flex items-center gap-2.5">
+            <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="landmark" class="w-4 h-4"></i></span>
+            <div>
+              <h3 class="font-semibold text-sm sm:text-base">Banka Hesaplarım</h3>
+              <p class="text-xs kf-text-muted">Toplam: <strong class="font-mono-num">${fmtDisplay(metrics.banksTotalTRY)}</strong></p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <label class="flex items-center gap-1.5 text-xs kf-text-sec cursor-pointer select-none">
+              <input type="checkbox" ${settings.syncCashWithBanks ? 'checked' : ''} onchange="toggleSyncCashWithBanks(this.checked)" class="w-3.5 h-3.5 rounded" />
+              <span>Kasayla eşitle</span>
+            </label>
+            ${bankAccounts.length >= 2 ? `
+              <button onclick="openQuickAddModal(null, 'transfer')" class="px-3 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i> Transfer
+              </button>
+            ` : ''}
+            <button onclick="openBankAccountModal()" class="px-3 py-1.5 rounded-xl kf-btn-primary text-xs font-medium flex items-center gap-1">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i> Hesap Ekle
+            </button>
+          </div>
+        </div>
+
+        ${bankAccounts.length === 0 ? '<p class="text-xs kf-text-muted py-3 text-center">Henüz banka hesabı eklenmedi.</p>' : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            ${bankAccounts.map((b) => `
+              <div class="p-3.5 rounded-xl kf-subtle flex flex-col justify-between gap-2.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-2.5 h-8 rounded-full shrink-0" style="background-color: ${b.color || '#0f766e'}"></span>
+                    <div class="min-w-0">
+                      <div class="font-semibold text-sm leading-tight truncate">${escapeHTML(b.name)}</div>
+                      <div class="text-[11px] kf-text-muted truncate">${escapeHTML(b.type || 'Vadesiz')}</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button onclick="openBankAccountModal('${b.id}')" class="p-1.5 rounded-lg kf-text-sec hover:opacity-80" title="Düzenle"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="deleteBankAccount('${b.id}')" class="p-1.5 rounded-lg kf-text-danger hover:opacity-80" title="Sil"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  </div>
+                </div>
+                <div class="flex items-end justify-between">
+                  <span class="text-base font-bold font-mono-num">${formatMoney(b.balance, b.currency)}</span>
+                  <span class="text-[10px] px-2 py-0.5 rounded-md kf-badge-accent font-semibold">${escapeHTML(b.currency)}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `
+    : '';
+
+  // 12 Aylık Sürüklenebilir Bar Grafik Sütunları
+  const barsHTML = months12
+    .map((m) => {
+      const incPct = Math.max(2, Math.round((m.inc / maxBarVal) * 100));
+      const expPct = Math.max(2, Math.round((m.exp / maxBarVal) * 100));
+      const isSel = m.idx === appState.selectedMonthIndex;
+      return `
+        <div
+          data-month-idx="${m.idx}"
+          onclick="selectDashboardMonth(${m.idx})"
+          onmouseenter="onMonthBarHover(event, ${m.idx})"
+          onmousemove="moveGlassTooltip(event)"
+          onmouseleave="hideGlassTooltip()"
+          class="month-bar-col shrink-0 w-[86px] px-2.5 pt-3 pb-2 rounded-xl flex flex-col items-center cursor-pointer"
+          style="${isSel ? 'background-color: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-primary);' : ''}"
+        >
+          <div class="w-full h-36 flex items-end justify-center gap-1.5">
+            <div class="month-bar-rect w-5 rounded-t-md" style="height: ${incPct}%; background: var(--accent-emerald);"></div>
+            <div class="month-bar-rect w-5 rounded-t-md" style="height: ${expPct}%; background: var(--accent-danger);"></div>
+          </div>
+          <span class="text-[11px] mt-2 font-mono-num ${isSel ? 'font-bold kf-text-accent' : 'kf-text-sec'}">${m.shortLabel}</span>
+        </div>
+      `;
+    })
+    .join('');
+
+  // Akıcı İnteraktif SVG Donut Grafiği
+  let cumPct = 0;
+  const donutSlicesHTML = catList
+    .map((c, idx) => {
+      const share = totalCatTRY > 0 ? c.valueTRY / totalCatTRY : 0;
+      const dash = share * 251.2;
+      const off = -cumPct * 251.2;
+      cumPct += share;
+      const sliceColor = getCategoryColor(c.name, idx);
+      return `
+        <circle
+          class="donut-slice"
+          data-donut-idx="${idx}"
+          cx="60" cy="60" r="40"
+          fill="transparent"
+          stroke="${sliceColor}"
+          stroke-width="16"
+          stroke-dasharray="${dash} 251.2"
+          stroke-dashoffset="${off}"
+          onmouseenter="onDonutHover(event, 'cat', ${idx})"
+          onmousemove="moveGlassTooltip(event)"
+          onmouseleave="onDonutLeave('cat')"
+        />
+      `;
+    })
+    .join('');
+
+  window.__dashMonths12 = months12;
+  window.__dashCatList = catList;
+  window.__dashCatTotal = totalCatTRY;
+
+  const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
+  const totalAssetSub =
+    metrics.kumbaraTotalTRY > 0
+      ? `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım + ${fmtDisplay(metrics.kumbaraTotalTRY)} kumbara`
+      : `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım`;
+
+  container.innerHTML = `
+    <div class="space-y-6">
+      ${demoBannerHTML}
+      ${upcomingAlertsHTML}
+      ${monthlyInsightsHTML}
+
+      <!-- 4 ANA METRİK KARTI -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div class="kf-card p-5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium kf-text-sec">Mevcut Kasa</span>
+            <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="wallet" class="w-4 h-4"></i></span>
+          </div>
+          <div class="text-2xl font-bold font-mono-num mt-2">${fmtDisplay(metrics.mevcutKasaTRY)}</div>
+          <div class="text-xs kf-text-muted mt-1.5">${settings.showBankAccounts && settings.syncCashWithBanks && bankAccounts.length > 0 ? 'Banka hesapları toplamı' : 'Fiilen eldeki nakit bakiye'}</div>
+        </div>
+
+        <div class="kf-card p-5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium kf-text-sec">Net Kullanılabilir Bakiye</span>
+            <span class="p-2 rounded-xl ${metrics.netKullanilabilirTRY >= 0 ? 'kf-badge-emerald' : 'kf-badge-danger'}"><i data-lucide="shield-check" class="w-4 h-4"></i></span>
+          </div>
+          <div class="text-2xl font-bold font-mono-num mt-2 ${metrics.netKullanilabilirTRY >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${fmtDisplay(metrics.netKullanilabilirTRY)}</div>
+          <div class="text-xs kf-text-muted mt-1.5 truncate">+${fmtDisplay(metrics.kesinGelecekTRY)} gelecek • -${fmtDisplay(metrics.currentMonthGidecekTRY)} gidecek</div>
+        </div>
+
+        <div class="kf-card p-5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium kf-text-sec">Günlük Harcama Limiti</span>
+            <span class="p-2 rounded-xl kf-badge-amber"><i data-lucide="sparkles" class="w-4 h-4"></i></span>
+          </div>
+          <div class="text-2xl font-bold font-mono-num mt-2 kf-text-amber">${fmtDisplay(metrics.gunlukLimitTRY)}</div>
+          <div class="text-xs kf-text-muted mt-1.5">Ay sonuna kalan ${metrics.daysLeft} güne bölündü</div>
+        </div>
+
+        <div class="kf-card p-5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium kf-text-sec">Toplam Varlık</span>
+            <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="trending-up" class="w-4 h-4"></i></span>
+          </div>
+          <div class="text-2xl font-bold font-mono-num mt-2 kf-text-accent">${fmtDisplay(metrics.toplamVarlikTRY)}</div>
+          <div class="text-xs kf-text-muted mt-1.5 truncate">${totalAssetSub}</div>
+        </div>
+      </div>
+
+      ${bankSectionHTML}
+      ${savingsSectionHTML}
+      ${buildNetWorthTimelineHTML(months12, metrics)}
+
+      <!-- AYLIK GELİR / GİDER DENGESİ + KATEGORİ DAĞILIMI -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-7 kf-card p-5 flex flex-col justify-between">
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 class="font-semibold text-base">Aylık Gelir / Gider Dengesi</h3>
+                <p class="text-xs kf-text-muted">Grafiği sürükleyerek veya kaydırarak ayları gez (transferler grafik dışı tutulur)</p>
+              </div>
+              <div class="flex items-center gap-3 text-xs">
+                <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background: var(--accent-emerald)"></span> Gelir</span>
+                <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background: var(--accent-danger)"></span> Gider</span>
+              </div>
+            </div>
+
+            <div id="monthly-chart-scroll" class="chart-scroll-area flex items-end gap-1.5 overflow-x-auto pb-2 pt-1">
+              ${barsHTML}
+            </div>
+
+            <div class="mt-2.5 flex items-center gap-2.5 px-1">
+              <button onclick="selectDashboardMonth(Math.max(0, appState.selectedMonthIndex - 1))" class="p-1 rounded-lg kf-text-muted hover:opacity-100 opacity-75 transition-opacity" title="Önceki Ay">
+                <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
+              </button>
+              <input id="monthly-sleek-slider" type="range" min="0" max="11" step="1" value="${appState.selectedMonthIndex}" oninput="onSleekSliderInput(Number(this.value))" class="kf-sleek-slider flex-1" />
+              <button onclick="selectDashboardMonth(Math.min(11, appState.selectedMonthIndex + 1))" class="p-1 rounded-lg kf-text-muted hover:opacity-100 opacity-75 transition-opacity" title="Sonraki Ay">
+                <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-4 p-3.5 rounded-xl kf-subtle grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <div>
+              <div class="text-[11px] kf-text-muted">${selMonth.fullLabel} • Gelir</div>
+              <div class="text-sm font-bold font-mono-num kf-text-emerald mt-0.5">+${fmtDisplay(selMonth.inc)}</div>
+            </div>
+            <div>
+              <div class="text-[11px] kf-text-muted">Toplam Gider</div>
+              <div class="text-sm font-bold font-mono-num kf-text-danger mt-0.5">-${fmtDisplay(selMonth.exp)}</div>
+            </div>
+            <div class="sm:text-right pt-2 sm:pt-0 border-t sm:border-t-0 kf-divider">
+              <div class="text-[11px] kf-text-muted">Net Fark (Gelir - Gider)</div>
+              <div class="text-base font-extrabold font-mono-num mt-0.5 ${selMonth.net >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">
+                ${selMonth.net >= 0 ? '+' : ''}${fmtDisplay(selMonth.net)}
+              </div>
+              <div class="text-[10px] kf-text-muted">${selMonth.inc > 0 ? `Gider/Gelir: %${ratioPct}` : 'Gelir kaydı yok'}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KATEGORİ DAĞILIMI -->
+        <div class="lg:col-span-5 kf-card p-5 flex flex-col">
+          <h3 class="font-semibold text-base mb-0.5">Kategori Dağılımı</h3>
+          <p class="text-xs kf-text-muted mb-4">${selMonth.fullLabel} • Dilimlerin veya satırların üzerine gel</p>
+
+          ${catList.length === 0 ? '<div class="flex-1 flex items-center justify-center text-sm kf-text-muted py-10">Bu ay gerçekleşen gider kaydı yok.</div>' : `
+            <div class="relative flex items-center justify-center my-2 mb-5">
+              <svg id="cat-donut-svg" viewBox="6 6 108 108" class="w-52 h-52 -rotate-90">${donutSlicesHTML}</svg>
+              <div id="cat-donut-center" class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-10">
+                <span class="text-[11px] kf-text-muted uppercase tracking-wide">Toplam</span>
+                <span class="${catCenter.sizeClass} font-bold font-mono-num mt-0.5 leading-tight">${catCenter.text}</span>
+              </div>
+            </div>
+            <div class="space-y-2 overflow-y-auto max-h-52 pr-1">
+              ${catList.map((c, idx) => {
+                const hasLimit = c.limitTRY > 0;
+                const pct = hasLimit ? Math.min(100, Math.round((c.valueTRY / c.limitTRY) * 100)) : 0;
+                const exceeded = hasLimit && c.valueTRY > c.limitTRY;
+                return `
+                  <div
+                    data-legend-idx="${idx}"
+                    onmouseenter="onDonutHover(event, 'cat', ${idx})"
+                    onmousemove="moveGlassTooltip(event)"
+                    onmouseleave="onDonutLeave('cat')"
+                    class="donut-legend-row p-1.5 rounded-lg space-y-1 cursor-pointer"
+                  >
+                    <div class="flex items-center justify-between text-xs gap-2">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${getCategoryColor(c.name, idx)}"></span>
+                        <span class="font-medium truncate">${escapeHTML(c.name)}</span>
+                        ${exceeded ? '<span class="px-1.5 py-0.5 rounded kf-badge-danger text-[10px] font-semibold shrink-0">Limit Aşıldı</span>' : ''}
+                      </div>
+                      <span class="font-mono-num font-semibold shrink-0">${fmtDisplay(c.valueTRY)}</span>
+                    </div>
+                    ${hasLimit ? `<div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--bg-subtle)"><div class="h-full rounded-full" style="width:${pct}%; background:${exceeded ? 'var(--accent-danger)' : pct > 80 ? 'var(--accent-amber)' : 'var(--accent-emerald)'}"></div></div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+
+      <!-- "ALIRSAM NE OLUR?" SİMÜLATÖRÜ -->
+      <div class="kf-card p-5">
+        <div class="flex items-center gap-2.5 mb-4">
+          <span class="p-2 rounded-xl kf-badge-amber"><i data-lucide="calculator" class="w-4 h-4"></i></span>
+          <div>
+            <h3 class="font-semibold text-base">"Alırsam Ne Olur?" Simülatörü</h3>
+            <p class="text-xs kf-text-muted">Verilerini bozmadan potansiyel harcamanın günlük limitine ve bütçene etkisini test et</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          <div class="lg:col-span-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label class="block text-xs kf-text-muted mb-1">Tutar</label>
+              <input id="sim-amount" type="text" value="${escapeHTML(appState.simAmount)}" oninput="updateSimulator()" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-muted mb-1">Birim</label>
+              <select id="sim-curr" onchange="updateSimulator()" class="w-full px-2 py-2 text-sm kf-input">${buildCurrencyOptionsHTML(appState.simCurr)}</select>
+            </div>
+            <div>
+              <label class="block text-xs kf-text-muted mb-1">Taksit</label>
+              <select id="sim-inst" onchange="updateSimulator()" class="w-full px-2 py-2 text-sm kf-input">
+                ${[1, 2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}" ${appState.simInstallments === n ? 'selected' : ''}>${n === 1 ? 'Peşin' : n + 'x'}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs kf-text-muted mb-1">Aylık Faiz %</label>
+              <input id="sim-interest" type="text" value="${escapeHTML(appState.simInterest)}" oninput="updateSimulator()" placeholder="0" class="w-full px-2.5 py-2 text-sm font-mono-num kf-input" />
+            </div>
+          </div>
+          <div id="sim-results" class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
+        </div>
+      </div>
+
+      <!-- TEK TIKLA AYLIK FİNANSAL KARNE (PDF / YAZDIR) -->
+      <div class="kf-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-start gap-3">
+          <span class="p-2.5 rounded-xl kf-badge-accent shrink-0"><i data-lucide="file-text" class="w-5 h-5"></i></span>
+          <div>
+            <h3 class="font-semibold text-sm sm:text-base">Aylık Finansal Karne (${escapeHTML(selMonth.fullLabel)})</h3>
+            <p class="text-xs kf-text-muted mt-0.5">Seçili ayın gelir/gider özetini, kategori dağılımını ve varlık durumunu sade bir PDF raporuna dönüştür.</p>
+          </div>
+        </div>
+        <button onclick="openMonthlyReportModal('${escapeHTML(selMonth.key)}')" class="px-4 py-2.5 rounded-xl kf-btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0">
+          <i data-lucide="printer" class="w-4 h-4"></i> Karnayı Görüntüle / PDF
+        </button>
+      </div>
+    </div>
+  `;
+
+  initMonthlyChartDragAndSync();
+  updateSimulator();
+  if (window.lucide) lucide.createIcons({ nodes: [container] });
+}
+
+// =============================================================================
+// 1.3 TEK TIKLA AYLIK FİNANSAL KARNE (PDF / YAZDIR — v1.5)
+// =============================================================================
+function openMonthlyReportModal(monthKey) {
+  try {
+    const months12 = get12MonthsWindow();
+    const selMonth = months12.find((m) => m.key === monthKey) || months12[appState.selectedMonthIndex] || months12[9];
+    const metrics = computeMetrics();
+    const { transactions, categoryLimits, bankAccounts, creditCards, savingsGoals, investments } = appState.data;
+
+    const incMap = {};
+    const expMap = {};
+    let txCount = 0;
+
+    (transactions || []).forEach((tx) => {
+      if (tx.status !== 'realized' || tx.kind === 'transfer' || getMonthKey(tx.date) !== selMonth.key) return;
+      txCount++;
+      const v = getAmountTRY(tx);
+      if (tx.kind === 'income') {
+        incMap[tx.category] = (incMap[tx.category] || 0) + v;
+      } else if (tx.kind === 'expense') {
+        expMap[tx.category] = (expMap[tx.category] || 0) + v;
+      }
+    });
+
+    const expRows = Object.entries(expMap)
+      .map(([name, val]) => ({ name, val, limit: categoryLimits?.[name] || 0 }))
+      .sort((a, b) => b.val - a.val);
+
+    const incRows = Object.entries(incMap)
+      .map(([name, val]) => ({ name, val }))
+      .sort((a, b) => b.val - a.val);
+
+    let totalCardDebtTRY = 0;
+    if (typeof computeCardStats === 'function') {
+      (creditCards || []).forEach((card) => {
+        totalCardDebtTRY += computeCardStats(card).usedLimit || 0;
+      });
+    }
+
+    const netWorthTRY = Math.max(0, metrics.toplamVarlikTRY - totalCardDebtTRY);
+    const savingsRate = selMonth.inc > 0 ? Math.round(((selMonth.inc - selMonth.exp) / selMonth.inc) * 100) : null;
+
+    const root = document.getElementById('modal-root');
+    if (!root) return;
+
+    root.innerHTML = `
+      <div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div id="kf-printable-report" class="w-full max-w-2xl kf-card p-6 sm:p-8 shadow-2xl my-auto space-y-6">
+          <div class="flex items-start justify-between gap-4 border-b kf-divider pb-4">
+            <div>
+              <div class="text-[11px] font-bold uppercase tracking-wider kf-text-accent">DiJüzdan Aylık Finansal Karne</div>
+              <h3 class="text-xl font-extrabold mt-0.5">${escapeHTML(selMonth.fullLabel)} Özet Raporu</h3>
+              <p class="text-xs kf-text-muted mt-0.5">Oluşturulma: ${escapeHTML(formatDateTR(getTodayISO()))} • ${txCount} gerçekleşen işlem</p>
+            </div>
+            <div class="flex items-center gap-2 no-print shrink-0">
+              <button type="button" onclick="triggerReportPrint()" class="px-4 py-2 rounded-xl kf-btn-primary text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="printer" class="w-3.5 h-3.5"></i> Yazdır / PDF Kaydet
+              </button>
+              <button type="button" onclick="closeModal()" class="p-2 rounded-xl kf-btn-ghost text-xs">✕</button>
+            </div>
+          </div>
+
+          <!-- AYLIK NAKİT AKIŞI ÖZETİ -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="p-3.5 rounded-xl kf-subtle">
+              <div class="text-[11px] kf-text-muted">Toplam Gelir</div>
+              <div class="text-base font-bold font-mono-num kf-text-emerald mt-0.5">+${fmtDisplay(selMonth.inc, true)}</div>
+            </div>
+            <div class="p-3.5 rounded-xl kf-subtle">
+              <div class="text-[11px] kf-text-muted">Toplam Gider</div>
+              <div class="text-base font-bold font-mono-num kf-text-danger mt-0.5">-${fmtDisplay(selMonth.exp, true)}</div>
+            </div>
+            <div class="p-3.5 rounded-xl kf-subtle">
+              <div class="text-[11px] kf-text-muted">Aylık Net Fark</div>
+              <div class="text-base font-extrabold font-mono-num mt-0.5 ${selMonth.net >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">
+                ${selMonth.net >= 0 ? '+' : ''}${fmtDisplay(selMonth.net, true)}
+              </div>
+              <div class="text-[10px] kf-text-muted">${savingsRate !== null ? `Tasarruf oranı: %${savingsRate}` : 'Gelir kaydı yok'}</div>
+            </div>
+          </div>
+
+          <!-- GİDER KATEGORİLERİ -->
+          <div class="space-y-2.5">
+            <h4 class="font-bold text-sm">Gider Kategori Dağılımı</h4>
+            ${expRows.length === 0 ? `
+              <div class="p-4 rounded-xl kf-subtle text-xs kf-text-muted text-center">Bu ay gider kaydı bulunmuyor.</div>
+            ` : `
+              <div class="rounded-xl border kf-divider overflow-hidden">
+                <div class="divide-y kf-divider text-xs">
+                  ${expRows.map((r) => {
+                    const share = selMonth.exp > 0 ? Math.round((r.val / selMonth.exp) * 100) : 0;
+                    const limitNote = r.limit > 0
+                      ? r.val > r.limit
+                        ? ` • <span class="kf-text-danger font-semibold">Limit (${fmtDisplay(r.limit, true)}) aşıldı</span>`
+                        : ` • Limit: ${fmtDisplay(r.limit, true)}`
+                      : '';
+                    return `
+                      <div class="p-3 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <span class="font-semibold">${escapeHTML(r.name)}</span>
+                          <span class="text-[11px] kf-text-muted ml-1.5">(%${share}${limitNote})</span>
+                        </div>
+                        <span class="font-mono-num font-bold kf-text-danger shrink-0">-${fmtDisplay(r.val, true)}</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `}
+          </div>
+
+          <!-- GELİR KATEGORİLERİ -->
+          ${incRows.length > 0 ? `
+            <div class="space-y-2">
+              <h4 class="font-bold text-sm">Gelir Kaynakları</h4>
+              <div class="rounded-xl border kf-divider overflow-hidden">
+                <div class="divide-y kf-divider text-xs">
+                  ${incRows.map((r) => `
+                    <div class="p-3 flex items-center justify-between gap-2">
+                      <span class="font-semibold">${escapeHTML(r.name)}</span>
+                      <span class="font-mono-num font-bold kf-text-emerald">+${fmtDisplay(r.val, true)}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- GENEL BİLANÇO & VARLIK ÖZETİ -->
+          <div class="p-4 rounded-xl kf-subtle space-y-2 text-xs">
+            <div class="font-bold text-sm mb-1">Güncel Bilanço Özeti</div>
+            <div class="flex justify-between"><span class="kf-text-sec">Mevcut Kasa (${(bankAccounts || []).length} hesap):</span><strong class="font-mono-num">${fmtDisplay(metrics.mevcutKasaTRY, true)}</strong></div>
+            <div class="flex justify-between"><span class="kf-text-sec">Yatırım Portföyü (${(investments || []).length} varlık):</span><strong class="font-mono-num">${fmtDisplay(metrics.yatirimDegerTRY, true)}</strong></div>
+            <div class="flex justify-between"><span class="kf-text-sec">Kumbara Hedefleri (${(savingsGoals || []).length} hedef):</span><strong class="font-mono-num">${fmtDisplay(metrics.kumbaraTotalTRY, true)}</strong></div>
+            <div class="flex justify-between"><span class="kf-text-sec">Kredi Kartı Açık Borcu:</span><strong class="font-mono-num kf-text-danger">-${fmtDisplay(totalCardDebtTRY, true)}</strong></div>
+            <div class="flex justify-between border-t kf-divider pt-2 mt-1 text-sm">
+              <span class="font-bold">Tahmini Net Varlık:</span>
+              <strong class="font-mono-num kf-text-accent">${fmtDisplay(netWorthTRY, true)}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (window.lucide) lucide.createIcons({ nodes: [root] });
+  } catch (err) {
+    console.error('Finansal karne oluşturma hatası:', err);
+    showToast('Rapor hazırlanırken bir sorun oluştu.', 'warning');
+  }
+}
+
+function triggerReportPrint() {
+  try {
+    window.print();
+  } catch {
+    showToast('Yazdırma penceresi açılamadı.', 'warning');
+  }
+}
+
+function toggleBankAccountsModule(checked) {
+  appState.data.settings.showBankAccounts = checked;
+  persist();
+  renderApp();
+}
+
+function toggleSyncCashWithBanks(checked) {
+  appState.data.settings.syncCashWithBanks = checked;
+  persist();
+  renderApp();
+}
+
+function openBankAccountModal(editId = null) {
+  const bank = editId ? appState.data.bankAccounts.find((b) => b.id === editId) : null;
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="font-bold text-lg">${bank ? 'Banka Hesabını Düzenle' : 'Banka Hesabı Ekle'}</h3>
+          <button onclick="closeModal()" class="p-1.5 rounded-lg kf-text-muted">✕</button>
+        </div>
+        <form onsubmit="saveBankAccount(event, '${editId || ''}')" class="space-y-3.5">
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Banka / Hesap Adı</label>
+            <input id="ba-name" type="text" required value="${bank ? escapeHTML(bank.name) : ''}" placeholder="Örn: Ziraat Bankası, Enpara" class="w-full px-3.5 py-2 text-sm kf-input" />
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Hesap Türü / Not</label>
+              <input id="ba-type" type="text" value="${bank ? escapeHTML(bank.type || '') : 'Vadesiz TL'}" class="w-full px-3 py-2 text-sm kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Para Birimi</label>
+              <select id="ba-curr" class="w-full px-3 py-2 text-sm kf-input">${buildCurrencyOptionsHTML(bank ? bank.currency : 'TRY')}</select>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Güncel Bakiye</label>
+              <input id="ba-balance" type="text" required value="${bank ? bank.balance : '0'}" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Renk Etiketi</label>
+              <input id="ba-color" type="color" value="${bank ? bank.color : '#0f766e'}" class="w-full h-10 p-1 rounded-xl kf-input cursor-pointer" />
+            </div>
+          </div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Kaydet</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function saveBankAccount(e, editId) {
+  e.preventDefault();
+  const name = document.getElementById('ba-name').value.trim();
+  const type = document.getElementById('ba-type').value.trim();
+  const currency = document.getElementById('ba-curr').value;
+  const balance = evaluateMathExpression(document.getElementById('ba-balance').value) ?? 0;
+  const color = document.getElementById('ba-color').value;
+  if (!name) return;
+
+  if (editId) {
+    const b = appState.data.bankAccounts.find((x) => x.id === editId);
+    if (b) Object.assign(b, { name, type, currency, balance, color });
+    showToast('Banka hesabı güncellendi.');
+  } else {
+    appState.data.bankAccounts.push({ id: uid(), name, type, currency, balance, color });
+    showToast('Banka hesabı eklendi.');
+  }
+  persist();
+  closeModal();
+  renderApp();
+}
+
+function deleteBankAccount(id) {
+  pushUndoSnapshot();
+  appState.data.bankAccounts = appState.data.bankAccounts.filter((b) => b.id !== id);
+  persist();
+  renderApp();
+  showToast('Banka hesabı silindi.', 'info', { allowUndo: true });
+}
+
+function updateSimulator() {
+  const amountEl = document.getElementById('sim-amount');
+  const resEl = document.getElementById('sim-results');
+  if (!amountEl || !resEl) return;
+
+  appState.simAmount = amountEl.value;
+  appState.simCurr = document.getElementById('sim-curr').value;
+  appState.simInstallments = Number(document.getElementById('sim-inst').value) || 1;
+  appState.simInterest = document.getElementById('sim-interest').value;
+
+  const metrics = computeMetrics();
+  const parsed = evaluateMathExpression(appState.simAmount) || 0;
+  const principalTRY = Math.max(0, parsed * getCurrencyRate(appState.simCurr));
+  const intRate = Math.max(0, parseFloat(String(appState.simInterest).replace(',', '.')) || 0);
+  const totalWithIntTRY = principalTRY + principalTRY * (intRate / 100) * appState.simInstallments;
+  const monthlyTRY = totalWithIntTRY / appState.simInstallments;
+  const newNetTRY = metrics.netKullanilabilirTRY - monthlyTRY;
+  const newDailyTRY = newNetTRY > 0 ? newNetTRY / metrics.daysLeft : 0;
+
+  resEl.innerHTML = `
+    <div class="p-3.5 rounded-xl kf-subtle">
+      <div class="text-xs kf-text-muted">Aylık Ödeme (Faiz Dahil)</div>
+      <div class="text-base font-bold font-mono-num kf-text-amber mt-0.5">-${fmtDisplay(monthlyTRY)}</div>
+      <div class="text-[11px] kf-text-muted">Toplam: ${fmtDisplay(totalWithIntTRY)}</div>
+    </div>
+    <div class="p-3.5 rounded-xl kf-subtle">
+      <div class="text-xs kf-text-muted">Yeni Net Bakiye</div>
+      <div class="text-base font-bold font-mono-num ${newNetTRY >= 0 ? 'kf-text-emerald' : 'kf-text-danger'} mt-0.5">${fmtDisplay(newNetTRY)}</div>
+      <div class="text-[11px] kf-text-muted">Mevcut: ${fmtDisplay(metrics.netKullanilabilirTRY)}</div>
+    </div>
+    <div class="p-3.5 rounded-xl kf-subtle">
+      <div class="text-xs kf-text-muted">Yeni Günlük Limit</div>
+      <div class="text-base font-bold font-mono-num kf-text-accent mt-0.5">${fmtDisplay(newDailyTRY)}</div>
+      <div class="text-[11px] kf-text-muted">Fark: -${fmtDisplay(Math.max(0, metrics.gunlukLimitTRY - newDailyTRY))}/gün</div>
+    </div>
+  `;
+}
+
+function buildUpcomingAlertsHTML() {
+  const alerts = [];
+
+  if (typeof computeCardStats === 'function') {
+    (appState.data.creditCards || []).forEach((card) => {
+      const st = computeCardStats(card);
+      if (st.periodDueTotal <= 0) return;
+      const daysToDue = getDaysUntilDayOfMonth(card.dueDay);
+      if (daysToDue <= 3) {
+        const dayText = daysToDue === 0 ? 'son ödeme günü BUGÜN' : `son ödeme tarihine ${daysToDue} gün kaldı`;
+        alerts.push({
+          urgent: daysToDue <= 1,
+          icon: 'credit-card',
+          text: `<strong>${escapeHTML(card.name)}</strong> ${dayText} — <strong class="font-mono-num">${fmtDisplay(st.periodDueTotal)}</strong>`,
+          actionLabel: 'Öde',
+          actionJs: `openPayCardModal('${card.id}')`
+        });
+      }
+    });
+  }
+
+  const todayMidnight = new Date();
+  todayMidnight.setHours(0, 0, 0, 0);
+
+  (appState.data.transactions || []).forEach((tx) => {
+    if (tx.kind !== 'upcoming_expense' || tx.status !== 'pending' || !tx.date) return;
+    const [y, m, d] = tx.date.split('-').map(Number);
+    const dueDate = new Date(y, m - 1, d);
+    dueDate.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((dueDate - todayMidnight) / 86400000);
+    if (diffDays <= 3) {
+      const dayText =
+        diffDays < 0
+          ? `${Math.abs(diffDays)} gün gecikti`
+          : diffDays === 0
+          ? 'vadesi BUGÜN'
+          : `vadesine ${diffDays} gün kaldı`;
+      alerts.push({
+        urgent: diffDays <= 0,
+        icon: 'calendar-clock',
+        text: `<strong>${escapeHTML(tx.title)}</strong> (${dayText}) — <strong class="font-mono-num">${formatMoney(tx.amount, tx.currency)}</strong>`,
+        actionLabel: 'Ödendi',
+        actionJs: `payExpense('${tx.id}')`
+      });
+    }
+  });
+
+  if (alerts.length === 0) return '';
+
+  return `
+    <div class="kf-card p-4 space-y-2.5" style="border-color: var(--accent-amber); background-color: var(--accent-amber-soft);">
+      <div class="flex items-center gap-2 text-xs font-bold kf-text-amber">
+        <i data-lucide="bell-ring" class="w-4 h-4 shrink-0"></i>
+        <span>Yaklaşan Ödeme Hatırlatmaları (${alerts.length})</span>
+      </div>
+      <div class="space-y-2">
+        ${alerts
+          .map(
+            (a) => `
+          <div class="p-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs" style="background-color: var(--bg-card); border: 1px solid var(--border-color);">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="p-1.5 rounded-lg ${a.urgent ? 'kf-badge-danger' : 'kf-badge-amber'} shrink-0">
+                <i data-lucide="${a.icon}" class="w-3.5 h-3.5"></i>
+              </span>
+              <span class="leading-snug">${a.text}</span>
+            </div>
+            <button onclick="${a.actionJs}" class="px-3 py-1.5 rounded-lg kf-btn-primary text-[11px] font-semibold shrink-0">${a.actionLabel}</button>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+function buildMonthlyInsightsHTML(selMonth, catList, totalCatTRY) {
+  const now = new Date();
+  const currRealMonthKey = getMonthKey(getTodayISO());
+  const isCurrentMonth = selMonth.key === currRealMonthKey;
+  const [yStr, mStr] = selMonth.key.split('-').map(Number);
+  const prevMonthDate = new Date(yStr, mStr - 2, 1);
+  const prevMonthKey = getMonthKey(toISODate(prevMonthDate));
+
+  const dayCutoff = isCurrentMonth ? now.getDate() : 31;
+  let currPeriodExp = 0;
+  let prevPeriodExp = 0;
+  let totalMonthExp = 0;
+
+  (appState.data.transactions || []).forEach((tx) => {
+    if (tx.status !== 'realized' || tx.kind !== 'expense') return;
+    const txMonth = getMonthKey(tx.date);
+    const txDay = Number(String(tx.date || '').split('-')[2] || 1);
+    const v = getAmountTRY(tx);
+
+    if (txMonth === selMonth.key) {
+      totalMonthExp += v;
+      if (txDay <= dayCutoff) currPeriodExp += v;
+    } else if (txMonth === prevMonthKey) {
+      if (txDay <= dayCutoff) prevPeriodExp += v;
+    }
+  });
+
+  const chips = [];
+
+  if (prevPeriodExp > 0) {
+    const diffPct = Math.round(((currPeriodExp - prevPeriodExp) / prevPeriodExp) * 100);
+    const scopeText = isCurrentMonth ? `ayın ilk ${dayCutoff} gününde` : 'bu ayda';
+    if (diffPct < 0) {
+      chips.push({
+        icon: 'trending-down',
+        tone: 'emerald',
+        text: `Geçen aya göre ${scopeText} <strong>%${Math.abs(diffPct)} daha az</strong> harcadın.`
+      });
+    } else if (diffPct > 0) {
+      chips.push({
+        icon: 'trending-up',
+        tone: 'amber',
+        text: `Geçen aya göre ${scopeText} <strong>%${diffPct} daha fazla</strong> harcıyorsun.`
+      });
+    } else {
+      chips.push({
+        icon: 'minus',
+        tone: 'accent',
+        text: `Geçen ayın aynı dönemine göre harcama hızın birebir aynı.`
+      });
+    }
+  }
+
+  if (selMonth.inc > 0) {
+    const net = selMonth.inc - selMonth.exp;
+    const savingsRate = Math.round((net / selMonth.inc) * 100);
+    if (savingsRate >= 0) {
+      chips.push({
+        icon: 'piggy-bank',
+        tone: savingsRate >= 20 ? 'emerald' : 'accent',
+        text: `Tasarruf oranın: <strong>%${savingsRate}</strong> (${fmtDisplay(net)} net kaldı).`
+      });
+    } else {
+      chips.push({
+        icon: 'alert-circle',
+        tone: 'danger',
+        text: `Bu ay gelirinden <strong>${fmtDisplay(Math.abs(net))}</strong> fazla harcama yaptın.`
+      });
+    }
+  }
+
+  if (catList && catList.length > 0 && totalCatTRY > 0) {
+    const topCat = catList[0];
+    const sharePct = Math.round((topCat.valueTRY / totalCatTRY) * 100);
+    chips.push({
+      icon: 'pie-chart',
+      tone: 'accent',
+      text: `En büyük gider kalemi: <strong>${escapeHTML(topCat.name)}</strong> (%${sharePct}).`
+    });
+  }
+
+  if (isCurrentMonth && totalMonthExp > 0) {
+    const daysPassed = Math.max(1, now.getDate());
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const projectedExp = (totalMonthExp / daysPassed) * daysInMonth;
+    chips.push({
+      icon: 'sparkles',
+      tone: 'amber',
+      text: `Mevcut hızla ay sonu tahmini gider: <strong>${fmtDisplay(projectedExp)}</strong>.`
+    });
+  }
+
+  if (chips.length === 0) return '';
+
+  return `
+    <div class="kf-card p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="p-1.5 rounded-lg kf-badge-accent"><i data-lucide="lightbulb" class="w-4 h-4"></i></span>
+          <h3 class="font-semibold text-sm">Akıllı Aylık İçgörüler (${escapeHTML(selMonth.fullLabel)})</h3>
+        </div>
+        <span class="text-[11px] kf-text-muted hidden sm:inline">Otomatik finansal özet</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        ${chips.map((ch) => `
+          <div class="p-3 rounded-xl kf-subtle flex items-center gap-2.5 text-xs">
+            <span class="p-1.5 rounded-lg kf-badge-${ch.tone} shrink-0">
+              <i data-lucide="${ch.icon}" class="w-3.5 h-3.5"></i>
+            </span>
+            <span class="leading-snug">${ch.text}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function initMonthlyChartDragAndSync() {
+  const scroller = document.getElementById('monthly-chart-scroll');
+  const slider = document.getElementById('monthly-sleek-slider');
+  if (!scroller) return;
+
+  const targetCol = scroller.querySelector(`[data-month-idx="${appState.selectedMonthIndex}"]`);
+  if (targetCol) {
+    scroller.scrollLeft = targetCol.offsetLeft - scroller.clientWidth / 2 + targetCol.clientWidth / 2;
+  }
+
+  let isDown = false;
+  let startX = 0;
+  let scrollStart = 0;
+
+  scroller.addEventListener('mousedown', (e) => {
+    isDown = true;
+    scroller.classList.add('grabbing');
+    startX = e.pageX - scroller.offsetLeft;
+    scrollStart = scroller.scrollLeft;
+  });
+  const stopDrag = () => {
+    isDown = false;
+    scroller.classList.remove('grabbing');
+  };
+  scroller.addEventListener('mouseleave', stopDrag);
+  scroller.addEventListener('mouseup', stopDrag);
+  scroller.addEventListener('mousemove', (e) => {
+    if (!isDown) return;
+    e.preventDefault();
+    const x = e.pageX - scroller.offsetLeft;
+    scroller.scrollLeft = scrollStart - (x - startX) * 1.25;
+  });
+
+  scroller.addEventListener(
+    'wheel',
+    (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        scroller.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false }
+  );
+
+  scroller.addEventListener('scroll', () => {
+    if (!slider) return;
+    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+    if (maxScroll <= 0) return;
+    slider.value = Math.round((scroller.scrollLeft / maxScroll) * 11);
+  });
+}
+
+function onSleekSliderInput(idx) {
+  appState.selectedMonthIndex = idx;
+  renderDashboardPreservingScroll();
+}
+
+function selectDashboardMonth(idx) {
+  appState.selectedMonthIndex = idx;
+  renderDashboardPreservingScroll();
+}
+
+function renderDashboardPreservingScroll() {
+  const scrollY = window.scrollY;
+  const scroller = document.getElementById('monthly-chart-scroll');
+  const prevChartScrollLeft = scroller ? scroller.scrollLeft : null;
+
+  renderApp();
+
+  requestAnimationFrame(() => {
+    window.scrollTo({ top: scrollY, behavior: 'instant' });
+    const nextScroller = document.getElementById('monthly-chart-scroll');
+    if (nextScroller && prevChartScrollLeft !== null) {
+      nextScroller.scrollLeft = prevChartScrollLeft;
+    }
+  });
+}
+function toggleNetWorthTimelineModule(checked) {
+  appState.data.settings.showNetWorthTimeline = checked;
+  persist();
+  renderApp();
+}
+
+function onMonthBarHover(event, idx) {
+  const m = window.__dashMonths12?.[idx];
+  if (!m) return;
+  showGlassTooltip(
+    event,
+    `
+      <div class="text-xs font-bold mb-1.5">${m.fullLabel}</div>
+      <div class="space-y-1 text-[11px] font-mono-num">
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Gelir:</span><strong class="kf-text-emerald">+${fmtDisplay(m.inc)}</strong></div>
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Gider:</span><strong class="kf-text-danger">-${fmtDisplay(m.exp)}</strong></div>
+        <div class="flex justify-between gap-4 border-t kf-divider pt-1 mt-1"><span class="kf-text-sec">Net:</span><strong class="${m.net >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${m.net >= 0 ? '+' : ''}${fmtDisplay(m.net)}</strong></div>
+      </div>
+    `
+  );
+}
+
+function onDonutHover(event, scope, idx) {
+  const isCat = scope === 'cat';
+  const list = isCat ? window.__dashCatList : window.__invPieList;
+  const total = isCat ? window.__dashCatTotal : window.__invPieTotal;
+  const item = list?.[idx];
+  if (!item) return;
+
+  const svg = document.getElementById(isCat ? 'cat-donut-svg' : 'inv-donut-svg');
+  if (svg) {
+    svg.querySelectorAll('.donut-slice').forEach((el) => {
+      const i = Number(el.dataset.donutIdx);
+      el.style.opacity = i === idx ? '1' : '0.32';
+      el.style.strokeWidth = i === idx ? '20' : '16';
+    });
+  }
+
+  const center = document.getElementById(isCat ? 'cat-donut-center' : 'inv-donut-center');
+  const val = isCat ? item.valueTRY : item.val;
+  const sharePct = total > 0 ? ((val / total) * 100).toFixed(1) : '0';
+  if (center) {
+    center.innerHTML = `
+      <span class="text-[11px] kf-text-muted truncate max-w-[110px]">${escapeHTML(item.name)}</span>
+      <span class="text-base font-bold font-mono-num mt-0.5">%${sharePct}</span>
+    `;
+  }
+
+  const limitInfo =
+    isCat && item.limitTRY > 0
+      ? `<div class="flex justify-between gap-4 border-t kf-divider pt-1 mt-1"><span class="kf-text-sec">Limit:</span><strong class="${item.valueTRY > item.limitTRY ? 'kf-text-danger' : 'kf-text-emerald'}">${fmtDisplay(item.limitTRY)}</strong></div>`
+      : '';
+  const dotColor = isCat ? getCategoryColor(item.name, idx) : CHART_COLORS[idx % CHART_COLORS.length];
+
+  showGlassTooltip(
+    event,
+    `
+      <div class="flex items-center gap-1.5 text-xs font-bold mb-1">
+        <span class="w-2.5 h-2.5 rounded-full" style="background:${dotColor}"></span>
+        <span>${escapeHTML(item.name)}</span>
+      </div>
+      <div class="space-y-1 text-[11px] font-mono-num">
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Tutar:</span><strong>${fmtDisplay(val)}</strong></div>
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Pay:</span><strong class="kf-text-accent">%${sharePct}</strong></div>
+        ${limitInfo}
+      </div>
+    `
+  );
+}
+
+function onDonutLeave(scope) {
+  hideGlassTooltip();
+  const isCat = scope === 'cat';
+  const svg = document.getElementById(isCat ? 'cat-donut-svg' : 'inv-donut-svg');
+  if (svg) {
+    svg.querySelectorAll('.donut-slice').forEach((el) => {
+      el.style.opacity = '1';
+      el.style.strokeWidth = '16';
+    });
+  }
+  const center = document.getElementById(isCat ? 'cat-donut-center' : 'inv-donut-center');
+  const total = isCat ? window.__dashCatTotal : window.__invPieTotal;
+  const formatted = formatDonutCenter(total || 0);
+  if (center) {
+    center.innerHTML = `
+      <span class="text-[11px] kf-text-muted uppercase tracking-wide">Toplam</span>
+      <span class="${formatted.sizeClass} font-bold font-mono-num mt-0.5 leading-tight">${formatted.text}</span>
+    `;
+  }
+}
