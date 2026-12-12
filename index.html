@@ -1001,6 +1001,12 @@
         isDemo: true
       };
 
+      bankAccounts.forEach((x) => { x.isSample = true; });
+      creditCards.forEach((x) => { x.isSample = true; });
+      cardExpenses.forEach((x) => { x.isSample = true; });
+      transactions.forEach((x) => { x.isSample = true; });
+      investments.forEach((x) => { x.isSample = true; });
+
       return { currencies, transactions, bankAccounts, creditCards, cardExpenses, investments, categoryLimits, settings };
     }
 
@@ -1034,6 +1040,7 @@
 
     const StorageService = {
       GUEST_DATA_KEY: 'dijuzdan_v1_guest_data',
+      GUEST_DIRTY_KEY: 'dijuzdan_v1_guest_dirty',
       USER_DATA_PREFIX: 'dijuzdan_v1_user_',
       GUEST_KEY: 'dijuzdan_guest_mode',
       getKey(userId = null) {
@@ -1051,6 +1058,27 @@
         } catch {
           return createSampleData();
         }
+      },
+      peekGuestData() {
+        try {
+          const raw = localStorage.getItem(this.GUEST_DATA_KEY);
+          return raw ? normalizeData(JSON.parse(raw)) : null;
+        } catch {
+          return null;
+        }
+      },
+      markGuestDirty() {
+        try { localStorage.setItem(this.GUEST_DIRTY_KEY, '1'); } catch {}
+      },
+      isGuestDirty() {
+        try { return localStorage.getItem(this.GUEST_DIRTY_KEY) === '1'; } catch { return false; }
+      },
+      clearGuestLocal() {
+        try {
+          localStorage.removeItem(this.GUEST_DATA_KEY);
+          localStorage.removeItem(this.GUEST_DIRTY_KEY);
+          localStorage.removeItem(this.GUEST_KEY);
+        } catch (e) { console.error(e); }
       },
       saveLocal(data, userId = null) {
         try { localStorage.setItem(this.getKey(userId), JSON.stringify(data)); } catch (e) { console.error(e); }
@@ -1073,6 +1101,7 @@
       realtimeChannel: null,
       saveTimer: null,
       lastLocalWriteTs: 0,
+      pendingGuestMerge: null,
       activeTab: 'dashboard',
       selectedMonthIndex: 9,
       flowGranularity: 'month',
@@ -1130,6 +1159,9 @@
     function persist() {
       const userId = appState.user ? appState.user.id : null;
       StorageService.saveLocal(appState.data, userId);
+      if (!userId) {
+        StorageService.markGuestDirty();
+      }
       if (sbClient && appState.user) {
         appState.syncStatus = 'syncing';
         appState.lastLocalWriteTs = Date.now();
@@ -1142,10 +1174,50 @@
       }
     }
 
+    function extractCustomGuestPayload(guestData) {
+      if (!guestData) return null;
+      const transactions = (guestData.transactions || []).filter((t) => !t.isSample);
+      const bankAccounts = (guestData.bankAccounts || []).filter((b) => !b.isSample);
+      const creditCards = (guestData.creditCards || []).filter((c) => !c.isSample);
+      const cardExpenses = (guestData.cardExpenses || []).filter((e) => !e.isSample);
+      const investments = (guestData.investments || []).filter((i) => !i.isSample);
+      const currencies = (guestData.currencies || []).filter((c) => !c.isBase && !c.isDefault);
+
+      // Yerelde girilen kart harcamalarının bağlı olduğu kartı da yetim kalmaması için ekle
+      const referencedCardIds = new Set(cardExpenses.map((e) => e.cardId));
+      const extraCards = (guestData.creditCards || []).filter(
+        (c) => referencedCardIds.has(c.id) && !creditCards.some((x) => x.id === c.id)
+      );
+
+      const totalCount =
+        transactions.length +
+        bankAccounts.length +
+        creditCards.length +
+        cardExpenses.length +
+        investments.length +
+        currencies.length;
+
+      if (totalCount === 0) return null;
+      return {
+        transactions,
+        bankAccounts,
+        creditCards: [...creditCards, ...extraCards],
+        cardExpenses,
+        investments,
+        currencies,
+        totalCount
+      };
+    }
+
     async function loadCloudDataForUser(user) {
       if (!sbClient || !user) return;
       appState.syncStatus = 'syncing';
+      appState.pendingGuestMerge = null;
       updateSyncBadge();
+
+      const hadGuestChanges = StorageService.isGuestDirty();
+      const guestSnapshot = hadGuestChanges ? StorageService.peekGuestData() : null;
+
       try {
         const { data: row, error } = await sbClient
           .from(SUPABASE_TABLE)
@@ -1154,16 +1226,28 @@
           .maybeSingle();
 
         if (!error && row && row.data && Object.keys(row.data).length > 0) {
+          // Mevcut bulut hesabı: Eski kayıtlar %100 korunur
           appState.data = normalizeData(row.data);
           StorageService.saveLocal(appState.data, user.id);
+
+          // Giriş yapmadan önce yerelde özel veri girildiyse birleştirme seçeneği sun
+          const customGuest = extractCustomGuestPayload(guestSnapshot);
+          if (customGuest) {
+            appState.pendingGuestMerge = customGuest;
+          } else {
+            StorageService.clearGuestLocal();
+          }
         } else if (!error) {
-          // İlk bulut girişinde mevcut yerel misafir verisini bu hesaba aktar
+          // İlk bulut girişi (yeni hesap): Yerel veriyi buluta aktar ve yereli temizle
+          const initialPayload = guestSnapshot || appState.data;
+          appState.data = normalizeData(initialPayload);
           StorageService.saveLocal(appState.data, user.id);
           await sbClient.from(SUPABASE_TABLE).upsert({
             user_id: user.id,
             data: appState.data,
             updated_at: new Date().toISOString()
           }, { onConflict: 'user_id' });
+          StorageService.clearGuestLocal();
         } else {
           const cached = localStorage.getItem(StorageService.getKey(user.id));
           if (cached) appState.data = normalizeData(JSON.parse(cached));
@@ -1179,6 +1263,95 @@
       applyTheme();
       subscribeRealtime(user);
       updateSyncBadge();
+    }
+
+    function openGuestMergeModal() {
+      const payload = appState.pendingGuestMerge;
+      if (!payload) return;
+      const summaryParts = [];
+      if (payload.transactions.length) summaryParts.push(`${payload.transactions.length} işlem`);
+      if (payload.bankAccounts.length) summaryParts.push(`${payload.bankAccounts.length} banka hesabı`);
+      if (payload.creditCards.length) summaryParts.push(`${payload.creditCards.length} kredi kartı`);
+      if (payload.cardExpenses.length) summaryParts.push(`${payload.cardExpenses.length} kart harcaması`);
+      if (payload.investments.length) summaryParts.push(`${payload.investments.length} yatırım`);
+      if (payload.currencies.length) summaryParts.push(`${payload.currencies.length} özel döviz`);
+
+      const root = document.getElementById('modal-root');
+      root.innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-bold text-lg">Yerel Modda Kayıtlar Bulundu</h3>
+            </div>
+            <p class="text-xs kf-text-sec leading-relaxed mb-3">
+              Giriş yapmadan önce bu cihazda <strong>${escapeHTML(summaryParts.join(', '))}</strong> girdiğin görünüyor.
+            </p>
+            <div class="p-3 rounded-xl kf-subtle text-xs kf-text-sec mb-5">
+              Hesabındaki eski kayıtların <strong>kesinlikle silinmez veya bozulmaz</strong>. Yerelde girdiğin bu verileri mevcut hesabının üzerine ekleyebilir ya da eklemeden yereli temizleyebilirsin.
+            </div>
+            <div class="flex flex-col gap-2">
+              <button onclick="confirmMergeGuestData()" class="w-full py-2.5 px-4 rounded-xl kf-btn-primary text-xs font-semibold">
+                Hesabımla Birleştir ve Yereli Temizle
+              </button>
+              <button onclick="discardGuestData()" class="w-full py-2.5 px-4 rounded-xl kf-btn-ghost text-xs font-semibold">
+                Birleştirme, Yerel Verileri Temizle
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function confirmMergeGuestData() {
+      const p = appState.pendingGuestMerge;
+      if (!p) { closeModal(); return; }
+
+      const existingTxIds = new Set(appState.data.transactions.map((t) => t.id));
+      const newTxs = p.transactions
+        .filter((t) => !existingTxIds.has(t.id))
+        .map((t) => ({ ...t, isSample: false }));
+      appState.data.transactions = [...newTxs, ...appState.data.transactions];
+
+      const existingBankIds = new Set(appState.data.bankAccounts.map((b) => b.id));
+      p.bankAccounts.forEach((b) => {
+        if (!existingBankIds.has(b.id)) appState.data.bankAccounts.push({ ...b, isSample: false });
+      });
+
+      const existingCardIds = new Set(appState.data.creditCards.map((c) => c.id));
+      p.creditCards.forEach((c) => {
+        if (!existingCardIds.has(c.id)) appState.data.creditCards.push({ ...c, isSample: false });
+      });
+
+      const existingCardExpIds = new Set(appState.data.cardExpenses.map((e) => e.id));
+      const newCardExps = p.cardExpenses
+        .filter((e) => !existingCardExpIds.has(e.id))
+        .map((e) => ({ ...e, isSample: false }));
+      appState.data.cardExpenses = [...newCardExps, ...appState.data.cardExpenses];
+
+      const existingInvIds = new Set(appState.data.investments.map((i) => i.id));
+      p.investments.forEach((i) => {
+        if (!existingInvIds.has(i.id)) appState.data.investments.push({ ...i, isSample: false });
+      });
+
+      const existingCurrCodes = new Set(appState.data.currencies.map((c) => c.code));
+      p.currencies.forEach((c) => {
+        if (!existingCurrCodes.has(c.code)) appState.data.currencies.push(c);
+      });
+
+      appState.pendingGuestMerge = null;
+      StorageService.clearGuestLocal();
+      StorageService.saveLocal(appState.data, appState.user?.id || null);
+      closeModal();
+      renderApp();
+      await flushCloudSave();
+      showToast(`${p.totalCount} yerel kayıt hesabınla birleştirildi ve yerel temizlendi.`);
+    }
+
+    function discardGuestData() {
+      appState.pendingGuestMerge = null;
+      StorageService.clearGuestLocal();
+      closeModal();
+      showToast('Yerel veriler temizlendi, mevcut hesabın korundu.', 'info');
     }
 
     function subscribeRealtime(user) {
@@ -1240,6 +1413,9 @@
       document.getElementById('auth-screen').classList.add('hidden');
       document.getElementById('app-shell').classList.remove('hidden');
       renderApp();
+      if (appState.pendingGuestMerge) {
+        openGuestMergeModal();
+      }
     }
 
     function showAuthScreen(mode = 'login') {
@@ -1249,122 +1425,203 @@
       authEl.classList.remove('hidden');
 
       const configured = isSupabaseConfigured();
-      const titleMap = { login: 'DiJüzdan\'a Giriş Yap', register: 'Yeni Hesap Oluştur', reset: 'Şifre Sıfırlama' };
-      const btnMap = { login: 'Giriş Yap', register: 'Kayıt Ol ve Başla', reset: 'Sıfırlama Bağlantısı Gönder' };
+      const isLogin = mode === 'login';
+      const isRegister = mode === 'register';
+      const isReset = mode === 'reset';
 
       authEl.innerHTML = `
-        <div class="w-full max-w-md kf-card p-6 sm:p-7 shadow-2xl">
-          <div class="flex items-center gap-3 mb-5">
-            <div class="w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-md" style="background: linear-gradient(135deg, #0f766e, #10b981);">
-              <svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-                <path d="M21 12h-7a2 2 0 0 0 0 4h7v-4Z" />
-              </svg>
+        <div class="w-full max-w-md space-y-4">
+          <div class="kf-card p-6 sm:p-7 shadow-xl">
+            <div class="flex flex-col items-center text-center mb-6">
+              <div class="w-12 h-12 rounded-2xl flex items-center justify-center text-white shadow-md mb-3" style="background: linear-gradient(135deg, #0f766e, #10b981);">
+                <svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                  <path d="M21 12h-7a2 2 0 0 0 0 4h7v-4Z" />
+                </svg>
+              </div>
+              <h1 class="font-bold text-2xl tracking-tight">DiJüzdan</h1>
+              <p class="text-xs kf-text-muted mt-1">PC ve Telefon Arası Canlı Finans Takibi</p>
             </div>
-            <div>
-              <h1 class="font-bold text-xl leading-none">DiJüzdan</h1>
-              <p class="text-xs kf-text-muted mt-1">PC & Telefon Canlı Finans Takibi</p>
-            </div>
-          </div>
 
-          ${!configured ? `
-            <div class="p-3 rounded-xl kf-badge-amber text-xs mb-4 leading-relaxed">
-              Bulut üyeliği için kodun üstündeki <code>SUPABASE_ANON_KEY</code> alanına anahtarını yapıştırman yeterli. Şimdilik yerel modda kullanabilirsin.
-            </div>
-          ` : ''}
-
-          <div class="flex p-1 rounded-xl kf-subtle text-xs font-semibold mb-4">
-            <button onclick="showAuthScreen('login')" class="flex-1 py-1.5 rounded-lg" style="${mode === 'login' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Giriş Yap</button>
-            <button onclick="showAuthScreen('register')" class="flex-1 py-1.5 rounded-lg" style="${mode === 'register' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Kayıt Ol</button>
-          </div>
-
-          <h2 class="font-semibold text-base mb-3">${titleMap[mode]}</h2>
-          <div id="auth-error" class="hidden p-2.5 rounded-xl kf-badge-danger text-xs mb-3"></div>
-          <div id="auth-success" class="hidden p-2.5 rounded-xl kf-badge-emerald text-xs mb-3"></div>
-
-          <form onsubmit="handleAuthSubmit(event)" class="space-y-3">
-            <div>
-              <label class="block text-xs kf-text-sec mb-1">E-posta Adresi</label>
-              <input id="auth-email" type="email" required placeholder="ornek@mail.com" class="w-full px-3.5 py-2.5 text-sm kf-input" />
-            </div>
-            ${mode !== 'reset' ? `
-              <div>
-                <label class="block text-xs kf-text-sec mb-1">Şifre</label>
-                <input id="auth-password" type="password" required minlength="6" placeholder="En az 6 karakter" class="w-full px-3.5 py-2.5 text-sm kf-input" />
+            ${!configured ? `
+              <div class="p-3 rounded-xl kf-badge-amber text-xs mb-4">
+                Supabase API anahtarı henüz eklenmemiş. Bulut senkronizasyonu için koda anahtarını ekleyebilir veya şimdilik yerel modda kullanabilirsin.
               </div>
             ` : ''}
-            <button id="auth-submit-btn" type="submit" ${!configured ? 'disabled' : ''} class="w-full py-2.5 rounded-xl kf-btn-primary text-sm font-semibold disabled:opacity-50">
-              ${btnMap[mode]}
-            </button>
-          </form>
 
-          ${mode === 'login' ? `
-            <div class="text-right mt-2">
-              <button onclick="showAuthScreen('reset')" class="text-xs kf-text-accent hover:underline">Şifremi unuttum</button>
+            ${!isReset ? `
+              <div class="grid grid-cols-2 p-1 rounded-xl kf-subtle text-xs font-semibold mb-5">
+                <button type="button" onclick="showAuthScreen('login')" class="py-2 rounded-lg transition-all" style="${isLogin ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Giriş Yap</button>
+                <button type="button" onclick="showAuthScreen('register')" class="py-2 rounded-lg transition-all" style="${isRegister ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}">Kayıt Ol</button>
+              </div>
+            ` : `
+              <div class="mb-4">
+                <h2 class="font-semibold text-base">Şifre Sıfırlama</h2>
+                <p class="text-xs kf-text-muted mt-0.5">E-posta adresine sıfırlama bağlantısı gönderelim.</p>
+              </div>
+            `}
+
+            <div id="auth-msg" class="hidden p-3 rounded-xl text-xs mb-4"></div>
+
+            <form onsubmit="handleAuthSubmit(event)" class="space-y-3.5">
+              <div>
+                <label class="block text-xs kf-text-sec mb-1">E-posta</label>
+                <input id="auth-email" type="email" required placeholder="ornek@mail.com" class="w-full px-3.5 py-2.5 text-sm kf-input" />
+              </div>
+
+              ${!isReset ? `
+                <div>
+                  <label class="block text-xs kf-text-sec mb-1">Şifre</label>
+                  <div class="relative">
+                    <input id="auth-password" type="password" required minlength="6" placeholder="En az 6 karakter" class="w-full pl-3.5 pr-10 py-2.5 text-sm kf-input" />
+                    <button
+                      type="button"
+                      id="auth-toggle-pw"
+                      onclick="toggleAuthPasswordVisibility()"
+                      title="Şifreyi Göster"
+                      aria-label="Şifreyi Göster"
+                      class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg kf-text-muted hover:opacity-100 opacity-80 transition-opacity"
+                    >
+                      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+
+              <button id="auth-submit-btn" type="submit" ${!configured ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl kf-btn-primary text-sm font-semibold disabled:opacity-50">
+                ${isLogin ? 'Giriş Yap' : isRegister ? 'Hesap Oluştur' : 'Sıfırlama Bağlantısı Gönder'}
+              </button>
+            </form>
+
+            <div class="mt-4 flex items-center justify-between text-xs">
+              ${!isReset
+                ? `<button type="button" onclick="showAuthScreen('reset')" class="kf-text-accent hover:underline">Şifremi unuttum</button>`
+                : `<button type="button" onclick="showAuthScreen('login')" class="kf-text-accent hover:underline">← Giriş ekranına dön</button>`
+              }
+              <button type="button" onclick="continueLocalGuest()" class="kf-text-sec hover:underline font-medium">Yerel Modda Devam Et →</button>
             </div>
-          ` : ''}
+          </div>
 
-          <div class="mt-5 pt-4 border-t kf-divider space-y-2">
-            <button onclick="continueLocalGuest()" class="w-full py-2.5 rounded-xl kf-btn-ghost text-xs font-semibold">
-              Üye Olmadan Yerel Modda Kullan
-            </button>
-
-            <div class="mt-4 pt-3 border-t kf-divider flex items-center justify-between text-[11px] kf-text-muted">
-              <span>© 2026 DiJüzdan</span>
-              <span class="px-2 py-0.5 rounded-full kf-badge-accent font-mono-num font-semibold text-[10px]">v1.0</span>
-            </div>
+          <div class="text-center text-xs kf-text-muted flex items-center justify-center gap-2">
+            <span>© 2026 DiJüzdan</span>
+            <span>•</span>
+            <span class="font-mono-num">v1.0</span>
           </div>
         </div>
       `;
     }
 
+    // Şifre alanında göster / gizle geçişi
+    function toggleAuthPasswordVisibility() {
+      const input = document.getElementById('auth-password');
+      const btn = document.getElementById('auth-toggle-pw');
+      if (!input || !btn) return;
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.title = isHidden ? 'Şifreyi Gizle' : 'Şifreyi Göster';
+      btn.setAttribute('aria-label', btn.title);
+      btn.innerHTML = isHidden
+        ? `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`
+        : `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+    }
+
+    // Supabase kimlik doğrulama hatalarını Türkçe mesajlara çevirir
+    function translateAuthError(err) {
+      const raw = String(err?.message || err || '').toLowerCase();
+      if (raw.includes('invalid login credentials') || raw.includes('invalid_credentials')) {
+        return 'E-posta adresi veya şifre hatalı.';
+      }
+      if (raw.includes('user already registered') || raw.includes('already exists') || raw.includes('already been registered')) {
+        return 'Bu e-posta adresi zaten kayıtlı. Lütfen "Giriş Yap" sekmesinden oturum aç veya şifreni sıfırla.';
+      }
+      if (raw.includes('email not confirmed')) {
+        return 'E-posta adresin henüz doğrulanmamış. Lütfen gelen kutunu (ve gereksiz klasörünü) kontrol et.';
+      }
+      if (raw.includes('password should be at least') || raw.includes('weak password')) {
+        return 'Şifre en az 6 karakter olmalıdır.';
+      }
+      if (raw.includes('invalid email') || raw.includes('unable to validate email')) {
+        return 'Lütfen geçerli bir e-posta adresi gir.';
+      }
+      if (raw.includes('rate limit') || raw.includes('too many requests') || raw.includes('for security purposes')) {
+        return 'Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar dene.';
+      }
+      if (raw.includes('signups not allowed') || raw.includes('signup is disabled')) {
+        return 'Yeni üye kaydı şu anda kapalı.';
+      }
+      if (raw.includes('failed to fetch') || raw.includes('network')) {
+        return 'Sunucuya bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene.';
+      }
+      return 'İşlem sırasında bir hata oluştu. Bilgilerini kontrol edip tekrar dene.';
+    }
+
     async function handleAuthSubmit(e) {
       e.preventDefault();
       if (!sbClient) return;
-      const email = document.getElementById('auth-email').value.trim();
+      const email = document.getElementById('auth-email')?.value.trim();
       const password = document.getElementById('auth-password')?.value || '';
-      const errBox = document.getElementById('auth-error');
-      const okBox = document.getElementById('auth-success');
+      const msgEl = document.getElementById('auth-msg');
       const btn = document.getElementById('auth-submit-btn');
-      errBox.classList.add('hidden');
-      okBox.classList.add('hidden');
-      btn.disabled = true;
 
+      const setMsg = (text, isErr = true) => {
+        if (!msgEl) return;
+        msgEl.textContent = text;
+        msgEl.className = `p-3 rounded-xl text-xs mb-4 ${isErr ? 'kf-badge-danger' : 'kf-badge-emerald'}`;
+        msgEl.classList.remove('hidden');
+      };
+
+      if (btn) btn.disabled = true;
       try {
         if (appState.authMode === 'reset') {
-          const { error } = await sbClient.auth.resetPasswordForEmail(email);
-          if (error) throw error;
-          okBox.textContent = 'Şifre sıfırlama bağlantısı e-posta adresine gönderildi.';
-          okBox.classList.remove('hidden');
-        } else if (appState.authMode === 'register') {
+          const { error } = await sbClient.auth.resetPasswordForEmail(email, {
+            redirectTo: window.location.origin
+          });
+          if (error) setMsg(translateAuthError(error));
+          else setMsg('Şifre sıfırlama bağlantısı e-posta adresine gönderildi.', false);
+          return;
+        }
+
+        if (appState.authMode === 'register') {
           const { data, error } = await sbClient.auth.signUp({ email, password });
-          if (error) throw error;
+          if (error) { setMsg(translateAuthError(error)); return; }
+
+          // Supabase e-posta onayı açıkken kayıtlı mailde hata yerine boş identities dizisi döner
+          if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+            setMsg('Bu e-posta adresi zaten kayıtlı. Lütfen "Giriş Yap" sekmesinden oturum aç veya şifreni sıfırla.');
+            return;
+          }
+
           if (data.session && data.user) {
             appState.user = data.user;
             appState.isGuest = false;
             localStorage.removeItem(StorageService.GUEST_KEY);
             await loadCloudDataForUser(data.user);
             showAppShell();
-            showToast('Hesabın oluşturuldu ve buluta bağlandı.');
+            showToast('Hesabın oluşturuldu ve bulut eşitleme başlatıldı.');
           } else {
-            okBox.textContent = 'Kayıt başarılı! E-posta kutundan onayladıktan sonra giriş yapabilirsin.';
-            okBox.classList.remove('hidden');
+            setMsg('Kayıt başarılı! Lütfen e-posta adresindeki doğrulama linkine tıklayıp giriş yap.', false);
           }
-        } else {
-          const { data, error } = await sbClient.auth.signInWithPassword({ email, password });
-          if (error) throw error;
+          return;
+        }
+
+        // Giriş yap
+        const { data, error } = await sbClient.auth.signInWithPassword({ email, password });
+        if (error) { setMsg(translateAuthError(error)); return; }
+        if (data.user) {
           appState.user = data.user;
           appState.isGuest = false;
           localStorage.removeItem(StorageService.GUEST_KEY);
           await loadCloudDataForUser(data.user);
           showAppShell();
-          showToast('DiJüzdan bulut hesabına giriş yapıldı.');
+          showToast('Hoş geldin! Verilerin eşitlendi.');
         }
       } catch (err) {
-        errBox.textContent = err.message || 'İşlem sırasında bir hata oluştu.';
-        errBox.classList.remove('hidden');
+        setMsg(translateAuthError(err));
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -2180,10 +2437,10 @@
 
       if (editId) {
         const b = appState.data.bankAccounts.find((x) => x.id === editId);
-        if (b) Object.assign(b, { name, type, currency, balance, color });
+        if (b) Object.assign(b, { name, type, currency, balance, color, isSample: false });
         showToast('Banka hesabı güncellendi.');
       } else {
-        appState.data.bankAccounts.push({ id: uid(), name, type, currency, balance, color });
+        appState.data.bankAccounts.push({ id: uid(), name, type, currency, balance, color, isSample: false });
         showToast('Banka hesabı eklendi.');
       }
       persist(); closeModal(); renderApp();
@@ -2739,11 +2996,11 @@
 
       if (editId) {
         const c = appState.data.creditCards.find((x) => x.id === editId);
-        if (c) Object.assign(c, { name, bankName, limit, theme, interestRate, installmentInterestRate, statementDay, dueDay });
+        if (c) Object.assign(c, { name, bankName, limit, theme, interestRate, installmentInterestRate, statementDay, dueDay, isSample: false });
         showToast('Kredi kartı güncellendi.');
       } else {
         const newId = uid();
-        appState.data.creditCards.push({ id: newId, name, bankName, limit, theme, interestRate, installmentInterestRate, statementDay, dueDay, paidAmount: 0 });
+        appState.data.creditCards.push({ id: newId, name, bankName, limit, theme, interestRate, installmentInterestRate, statementDay, dueDay, paidAmount: 0, isSample: false });
         appState.selectedCardId = newId;
         showToast('Kredi kartı eklendi.');
       }
@@ -2976,7 +3233,7 @@
     function collectIncome(id) {
       const tx = appState.data.transactions.find((t) => t.id === id);
       if (!tx) return;
-      tx.kind = 'income'; tx.status = 'realized'; tx.date = getTodayISO();
+      tx.kind = 'income'; tx.status = 'realized'; tx.date = getTodayISO(); tx.isSample = false;
       if (tx.bankAccountId) {
         const b = appState.data.bankAccounts.find((x) => x.id === tx.bankAccountId);
         if (b) b.balance = Math.round((b.balance + getAmountTRY(tx)) * 100) / 100;
@@ -2988,6 +3245,7 @@
       const tx = appState.data.transactions.find((t) => t.id === id);
       if (!tx) return;
       tx.certainty = tx.certainty === 'muhtemel' ? 'kesin' : 'muhtemel';
+      tx.isSample = false;
       persist(); renderApp();
     }
 
@@ -3048,7 +3306,7 @@
     function payExpense(id) {
       const tx = appState.data.transactions.find((t) => t.id === id);
       if (!tx) return;
-      tx.kind = 'expense'; tx.status = 'realized'; tx.date = getTodayISO();
+      tx.kind = 'expense'; tx.status = 'realized'; tx.date = getTodayISO(); tx.isSample = false;
       if (tx.bankAccountId) {
         const b = appState.data.bankAccounts.find((x) => x.id === tx.bankAccountId);
         if (b) b.balance = Math.round((b.balance - getAmountTRY(tx)) * 100) / 100;
@@ -3199,7 +3457,7 @@
       const num = parseFloat(String(val).replace(',', '.'));
       if (isNaN(num) || num < 0) return;
       const inv = appState.data.investments.find((i) => i.id === id);
-      if (inv) { inv.currentPrice = num; persist(); renderApp(); }
+      if (inv) { inv.currentPrice = num; inv.isSample = false; persist(); renderApp(); }
     }
     function deleteInv(id) {
       appState.data.investments = appState.data.investments.filter((i) => i.id !== id);
@@ -3677,6 +3935,7 @@
             ...appState.data.transactions[idx],
             kind, status: kind.startsWith('upcoming') ? 'pending' : 'realized',
             title, amount, currency, rateToTRY, date, category, bankAccountId, tags, note,
+            isSample: false,
             certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
             expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : appState.data.transactions[idx].expenseSubtype
           };
@@ -3686,6 +3945,7 @@
         appState.data.transactions.unshift({
           id: uid(), kind, status: kind.startsWith('upcoming') ? 'pending' : 'realized',
           title, amount, currency, rateToTRY, date, category, bankAccountId, tags, note,
+          isSample: false,
           certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
           expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : undefined
         });
