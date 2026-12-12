@@ -366,6 +366,9 @@
         </div>
       </header>
 
+      <!-- SADECE MOBİLDE GÖRÜNEN ANA EKRANA EKLE ÇUBUĞU -->
+      <div id="mobile-pwa-bar" class="hidden md:hidden px-4 pt-3"></div>
+
       <!-- SEKME İÇERİĞİ -->
       <main id="main-content" class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto"></main>
 
@@ -451,6 +454,131 @@
         console.warn('PWA manifest atlandı:', e);
       }
     })();
+
+    // =========================================================================
+    // 0.1 MOBİL ANA EKRANA EKLE (PWA KURULUM YARDIMCISI)
+    // =========================================================================
+    let deferredPWAPrompt = null;
+    let pwaBarDismissed = false;
+
+    function isStandalonePWA() {
+      return (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true
+      );
+    }
+
+    function isIOSDevice() {
+      return /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPWAPrompt = e;
+      renderMobilePWABar();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredPWAPrompt = null;
+      renderMobilePWABar();
+      showToast('DiJüzdan ana ekrana eklendi!');
+    });
+
+    function dismissMobilePWABar() {
+      pwaBarDismissed = true;
+      renderMobilePWABar();
+    }
+
+    function renderMobilePWABar() {
+      const bar = document.getElementById('mobile-pwa-bar');
+      if (!bar) return;
+      if (isStandalonePWA() || pwaBarDismissed) {
+        bar.classList.add('hidden');
+        bar.innerHTML = '';
+        return;
+      }
+      bar.classList.remove('hidden');
+      bar.innerHTML = `
+        <div class="kf-card px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-8 h-8 rounded-lg kf-badge-accent flex items-center justify-center shrink-0">
+              <i data-lucide="smartphone" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold leading-tight truncate">Uygulama Gibi Kullan</div>
+              <div class="text-[11px] kf-text-muted truncate">Tek dokunuşla hızlı erişim</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button onclick="handleAddToHomeScreen()" class="px-3 py-1.5 rounded-xl kf-btn-primary text-xs font-semibold">
+              Ana Ekrana Ekle
+            </button>
+            <button onclick="dismissMobilePWABar()" class="p-1.5 rounded-lg kf-text-muted hover:opacity-80" title="Gizle">
+              ✕
+            </button>
+          </div>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons({ nodes: [bar] });
+    }
+
+    async function handleAddToHomeScreen() {
+      if (deferredPWAPrompt) {
+        try {
+          deferredPWAPrompt.prompt();
+          const { outcome } = await deferredPWAPrompt.userChoice;
+          if (outcome === 'accepted') {
+            deferredPWAPrompt = null;
+            renderMobilePWABar();
+          }
+          return;
+        } catch (err) {
+          console.warn('Kurulum penceresi açılamadı:', err);
+        }
+      }
+      openPWAInstallGuideModal();
+    }
+
+    function openPWAInstallGuideModal() {
+      const ios = isIOSDevice();
+      const root = document.getElementById('modal-root');
+      root.innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-bold text-lg">Ana Ekrana Ekle</h3>
+              <button onclick="closeModal()" class="p-1.5 kf-text-muted">✕</button>
+            </div>
+            <p class="text-xs kf-text-sec mb-4">
+              DiJüzdan'ı telefonunun ana ekranına ekleyip tam ekran mobil uygulama gibi kullanabilirsin:
+            </p>
+            <div class="p-4 rounded-xl kf-subtle space-y-3 text-xs">
+              ${ios ? `
+                <div class="font-semibold text-sm">iPhone (Safari) için adımlar:</div>
+                <ol class="list-decimal list-inside space-y-2 kf-text-sec">
+                  <li>Sayfanın altındaki <strong>Paylaş (□↑)</strong> ikonuna dokun.</li>
+                  <li>Açılan menüyü aşağı kaydırıp <strong>"Ana Ekrana Ekle"</strong> seçeneğine bas.</li>
+                  <li>Sağ üstteki <strong>"Ekle"</strong> butonuna dokun.</li>
+                </ol>
+              ` : `
+                <div class="font-semibold text-sm">Android (Chrome / Opera) için adımlar:</div>
+                <ol class="list-decimal list-inside space-y-2 kf-text-sec">
+                  <li>Tarayıcının sağ üstündeki <strong>üç nokta (⋮)</strong> menüsüne dokun.</li>
+                  <li><strong>"Ana ekrana ekle"</strong> veya <strong>"Uygulamayı yükle"</strong> seçeneğine bas.</li>
+                  <li>Açılan onay penceresinde <strong>"Ekle"</strong> butonuna dokun.</li>
+                </ol>
+              `}
+            </div>
+            <p class="text-[11px] kf-text-muted mt-3">
+              Not: Linki WhatsApp veya Instagram içinden açtıysan önce "Tarayıcıda aç" seçeneğini kullan.
+            </p>
+            <div class="mt-5 flex justify-end">
+              <button onclick="closeModal()" class="px-5 py-2 rounded-xl kf-btn-primary text-xs font-semibold">Anladım</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
 
     // =========================================================================
     // 1. GÜVENLİ ARİTMETİK ÇÖZÜCÜ (Hücre İçi Hesap Makinesi — eval() KULLANILMAZ)
@@ -869,7 +997,8 @@
         theme: 'cream',
         startingCashTRY: 6500,
         showBankAccounts: true,
-        syncCashWithBanks: true
+        syncCashWithBanks: true,
+        isDemo: true
       };
 
       return { currencies, transactions, bankAccounts, creditCards, cardExpenses, investments, categoryLimits, settings };
@@ -895,7 +1024,10 @@
           theme: ['dark', 'cream', 'light'].includes(parsed.settings?.theme) ? parsed.settings.theme : 'cream',
           startingCashTRY: Number(parsed.settings?.startingCashTRY || 0),
           showBankAccounts: parsed.settings?.showBankAccounts !== false,
-          syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false
+          syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false,
+          isDemo: typeof parsed.settings?.isDemo === 'boolean'
+            ? parsed.settings.isDemo
+            : Boolean(Array.isArray(parsed.bankAccounts) && parsed.bankAccounts.some((b) => b.id === 'bank-ziraat'))
         }
       };
     }
@@ -1491,6 +1623,7 @@
       else if (appState.activeTab === 'investments') renderInvestments(main);
       else if (appState.activeTab === 'settings') renderSettings(main);
 
+      renderMobilePWABar();
       if (window.lucide) lucide.createIcons();
     }
 
@@ -1627,8 +1760,24 @@
 
       const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
 
+      const demoBannerHTML = settings.isDemo ? `
+        <div class="kf-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style="border-color: var(--accent-primary); background-color: var(--accent-soft);">
+          <div class="flex items-center gap-3">
+            <span class="p-2 rounded-xl kf-btn-primary shrink-0"><i data-lucide="sparkles" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold text-sm">Örnek (Demo) Verilerle Görüntülüyorsun</div>
+              <div class="text-xs kf-text-sec">Kendi kayıtlarına hemen başlamak için demo değerlerini tek dokunuşla temizleyebilirsin.</div>
+            </div>
+          </div>
+          <button onclick="handleClearAllData()" class="px-4 py-2 rounded-xl kf-btn-primary text-xs font-semibold shrink-0 flex items-center justify-center gap-1.5">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Demo Verilerini Temizle
+          </button>
+        </div>
+      ` : '';
+
       container.innerHTML = `
         <div class="space-y-6">
+          ${demoBannerHTML}
           <!-- 4 ANA METRİK KARTI -->
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div class="kf-card p-5">
@@ -3024,6 +3173,20 @@
 
       container.innerHTML = `
         <div class="space-y-6 max-w-4xl">
+          ${!isStandalonePWA() ? `
+            <!-- SADECE MOBİLDE GÖRÜNEN ANA EKRANA EKLE KARTI -->
+            <div class="md:hidden kf-card p-4 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="p-2 rounded-xl kf-badge-accent shrink-0"><i data-lucide="smartphone" class="w-4 h-4"></i></span>
+                <div class="min-w-0">
+                  <div class="font-semibold text-sm truncate">Ana Ekrana Ekle</div>
+                  <div class="text-xs kf-text-muted truncate">DiJüzdan'ı mobil uygulama gibi kur</div>
+                </div>
+              </div>
+              <button onclick="handleAddToHomeScreen()" class="px-3.5 py-2 rounded-xl kf-btn-primary text-xs font-semibold shrink-0">Ekle</button>
+            </div>
+          ` : ''}
+
           <!-- BULUT HESABI -->
           <div class="kf-card p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -3138,8 +3301,15 @@
           <!-- VERİ YÖNETİMİ -->
           <div class="kf-card p-5 space-y-3" style="border-color: var(--accent-danger);">
             <h3 class="font-semibold text-base kf-text-danger">Veri Yönetimi</h3>
+            <p class="text-xs kf-text-muted">
+              ${settings.isDemo
+                ? 'Şu an başlangıç demo verileri yüklü. Tek dokunuşla anında temizleyip sıfırdan başlayabilirsin.'
+                : 'Kendi kayıtların aktif durumda. Tüm verileri silmek iki aşamalı güvenlik onayı gerektirir.'}
+            </p>
             <div class="flex flex-wrap gap-3">
-              <button onclick="confirmClearAll()" class="px-4 py-2.5 rounded-xl text-white text-xs font-semibold" style="background: var(--accent-danger);">Örnek Verileri Temizle ve Sıfırdan Başla</button>
+              <button onclick="handleClearAllData()" class="px-4 py-2.5 rounded-xl text-white text-xs font-semibold" style="background: var(--accent-danger);">
+                ${settings.isDemo ? 'Demo Verilerini Temizle (Tek Dokunuş)' : 'Tüm Verileri Temizle ve Sıfırla'}
+              </button>
               <button onclick="reloadSampleData()" class="px-4 py-2.5 rounded-xl kf-btn-ghost text-xs font-semibold">Örnek Verileri Geri Yükle</button>
             </div>
           </div>
@@ -3220,34 +3390,65 @@
           if (c.length < 5) continue;
           const amount = parseFloat((c[4] || '0').replace(/\./g, '').replace(',', '.')) || 0;
           if (amount > 0) {
-            const kind = ['income','expense','upcoming_income','upcoming_expense'].includes(c[1]) ? c[1] : 'expense';
+            const kind = ['income', 'expense', 'upcoming_income', 'upcoming_expense'].includes(c[1]) ? c[1] : 'expense';
             appState.data.transactions.unshift({
-              id: uid(), date: /^\d{4}-\d{2}-\d{2}$/.test(c[0]) ? c[0] : getTodayISO(),
-              kind, status: kind.startsWith('upcoming') ? 'pending' : 'realized',
-              title: c[3] || 'İşlem', amount, currency: c[5] || 'TRY',
-              rateToTRY: parseFloat((c[6] || '1').replace(',', '.')) || 1, category: c[7] || 'Diğer',
-              tags: (c[8] || '').split(/\s+/).filter(Boolean), note: c[9] || ''
+              id: uid(),
+              date: /^\d{4}-\d{2}-\d{2}$/.test(c[0]) ? c[0] : getTodayISO(),
+              kind,
+              status: kind.startsWith('upcoming') ? 'pending' : 'realized',
+              title: c[3] || 'İşlem',
+              amount,
+              currency: c[5] || 'TRY',
+              rateToTRY: parseFloat((c[6] || '1').replace(',', '.')) || 1,
+              category: c[7] || 'Diğer',
+              tags: (c[8] || '').split(/\s+/).filter(Boolean),
+              note: c[9] || ''
             });
             count++;
           }
         }
-        persist(); showToast(`${count} işlem içe aktarıldı.`); renderApp();
+        persist();
+        showToast(`${count} işlem içe aktarıldı.`);
+        renderApp();
       };
       r.readAsText(file, 'UTF-8');
     }
-    function confirmClearAll() {
+
+    function executeClearAllData(wasDemo = false) {
+      appState.data.transactions = [];
+      appState.data.bankAccounts = [];
+      appState.data.creditCards = [];
+      appState.data.cardExpenses = [];
+      appState.data.investments = [];
+      appState.data.settings.startingCashTRY = 0;
+      appState.data.settings.isDemo = false;
+      appState.selectedCardId = null;
+      persist();
+      showToast(wasDemo ? 'Demo verileri temizlendi, sıfırdan başlayabilirsin!' : 'Tüm veriler kalıcı olarak silindi.');
+      renderApp();
+    }
+
+    function handleClearAllData() {
+      // İlk kullanımda (demo verileri varken) onay sormadan tek dokunuşla direkt sil
+      if (appState.data.settings.isDemo) {
+        executeClearAllData(true);
+        return;
+      }
+
+      // Sonraki kullanımlarda 2 aşamalı "Emin misiniz?" onayı
       showConfirmModal({
-        title: 'Tüm Verileri Temizle?',
-        message: 'Tüm işlemler, kartlar, banka hesapları ve yatırımlar silinecek.',
-        confirmText: 'Temizle',
+        title: 'Emin misiniz? (1/2)',
+        message: 'Devam ederseniz tüm gelir-gider kayıtlarınız, kredi kartlarınız, banka hesaplarınız ve yatırımlarınız dahil tüm verileriniz kaybolacaktır.',
+        confirmText: 'Evet, Devam Et',
         onConfirm: () => {
-          appState.data.transactions = [];
-          appState.data.bankAccounts = [];
-          appState.data.creditCards = [];
-          appState.data.cardExpenses = [];
-          appState.data.investments = [];
-          appState.data.settings.startingCashTRY = 0;
-          persist(); showToast('Tüm veriler temizlendi.'); renderApp();
+          showConfirmModal({
+            title: 'Son Onay — Emin misiniz? (2/2)',
+            message: 'Tüm verileriniz tamamen silinecektir ve bu eylem geri alınamaz. Devam etmek istiyor musunuz?',
+            confirmText: 'Tüm Verileri Kalıcı Sil',
+            onConfirm: () => {
+              executeClearAllData(false);
+            }
+          });
         }
       });
     }
