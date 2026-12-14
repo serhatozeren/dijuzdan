@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
+// DiJüzdan v1.6.1 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
 // 12 aylık gelir/gider grafiği, kategori dağılımı, yaklaşan ödeme uyarıları,
 // aylık içgörüler, banka hesapları, "Alırsam Ne Olur?" simülatörü ve
 // Tek Tıkla Aylık Finansal Karne (PDF / Yazdır)
@@ -47,7 +47,7 @@ function get12MonthsNetWorthSeries(months12, currentMetrics) {
     0
   );
   const kumbaraTRY = (savingsGoals || []).reduce(
-    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0),
+    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0) * getCurrencyRate(g.currency || 'TRY'),
     0
   );
   let cardDebtTRY = 0;
@@ -57,12 +57,12 @@ function get12MonthsNetWorthSeries(months12, currentMetrics) {
     });
   }
 
-  // Seçili aya kadarki kümülatif gelir/gider farkından aylık net varlık serisi üretir
-  let runningCashDeltaTRY = 0;
   const byMonthKey = {};
-
   (transactions || []).forEach((tx) => {
     if (tx.status !== 'realized' || tx.kind === 'transfer') return;
+    // Yatırım satışı ve kumbara aktarımları varlık dönüşümüdür; geçmiş ayların net varlığını bozmaması için hariç tutulur
+    const txTags = Array.isArray(tx.tags) ? tx.tags : [];
+    if (tx.goalId || txTags.includes('yatırım-satışı') || txTags.includes('kumbara')) return;
     const mk = getMonthKey(tx.date);
     if (!byMonthKey[mk]) byMonthKey[mk] = 0;
     const v = getAmountTRY(tx);
@@ -70,7 +70,6 @@ function get12MonthsNetWorthSeries(months12, currentMetrics) {
     else if (tx.kind === 'expense') byMonthKey[mk] -= v;
   });
 
-  // Referans noktası olarak mevcut kasanın bu ay sonundaki konumunu baz al
   const baseCashAtCurrentTRY = Number(currentMetrics?.mevcutKasaTRY) || 0;
   const sortedAllMonthKeys = Object.keys(byMonthKey).sort();
   let cumulativeUpToCurrent = 0;
@@ -103,41 +102,71 @@ function get12MonthsNetWorthSeries(months12, currentMetrics) {
   return series;
 }
 
+function formatAxisMoneyCompact(amountTRY) {
+  const target = appState.data?.settings?.displayCurrency || 'TRY';
+  const sym = getCurrencySymbol(target);
+  if (isPrivacyOn()) return `••• ${sym}`;
+  const val = convertFromTRY(amountTRY || 0, target);
+  const abs = Math.abs(val);
+  const sign = val < 0 ? '-' : '';
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(1).replace('.', ',')}M ${sym}`;
+  }
+  return `${sign}${new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(Math.round(abs))} ${sym}`;
+}
+
 function buildNetWorthTimelineHTML(months12, currentMetrics) {
   if (appState.data?.settings?.showNetWorthTimeline === false) return '';
   const series = get12MonthsNetWorthSeries(months12, currentMetrics);
   if (!series.length) return '';
 
   const values = series.map((s) => s.netWorthTRY);
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const span = Math.max(1, maxVal - minVal);
-  const padY = span * 0.14;
-  const yMin = minVal - padY;
-  const yMax = maxVal + padY;
-  const yRange = Math.max(1, yMax - yMin);
+  const rawMin = Math.min(...values, 0);
+  const rawMax = Math.max(...values, 0);
+  const rawSpan = Math.max(1000, rawMax - rawMin);
 
-  const svgW = 680;
-  const svgH = 170;
-  const leftPad = 18;
-  const rightPad = 18;
-  const topPad = 18;
-  const bottomPad = 24;
+  // Temiz ve okunabilir Y ekseni basamakları (4 aralık = 5 çizgi)
+  const roughStep = rawSpan / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
+  const norm = roughStep / mag;
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const step = niceNorm * mag;
+
+  const yMin = Math.floor(rawMin / step) * step;
+  const yMax = Math.ceil(rawMax / step) * step;
+  const yRange = Math.max(step, yMax - yMin);
+
+  const ticks = [];
+  for (let v = yMin; v <= yMax + step * 0.001; v += step) {
+    ticks.push(Math.round(v));
+  }
+
+  const svgW = 720;
+  const svgH = 200;
+  const leftPad = 74;
+  const rightPad = 20;
+  const topPad = 16;
+  const bottomPad = 28;
   const plotW = svgW - leftPad - rightPad;
   const plotH = svgH - topPad - bottomPad;
 
+  const valToY = (val) => topPad + (1 - (val - yMin) / yRange) * plotH;
+  const zeroY = Math.max(topPad, Math.min(topPad + plotH, Math.round(valToY(0) * 10) / 10));
+  const zeroPct = Math.max(0, Math.min(100, ((zeroY - topPad) / plotH) * 100));
+
   const pts = series.map((s, i) => {
     const x = leftPad + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-    const y = topPad + (1 - (s.netWorthTRY - yMin) / yRange) * plotH;
+    const y = valToY(s.netWorthTRY);
     return { ...s, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
   });
 
   const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-  const areaPath = `${linePath} L ${pts[pts.length - 1].x} ${topPad + plotH} L ${pts[0].x} ${topPad + plotH} Z`;
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x} ${zeroY} L ${pts[0].x} ${zeroY} Z`;
 
   const selPoint = pts.find((p) => p.isSelected) || pts[pts.length - 1];
   const prevPoint = selPoint.idx > 0 ? pts[selPoint.idx - 1] : null;
   const changeFromPrev = prevPoint ? selPoint.netWorthTRY - prevPoint.netWorthTRY : 0;
+  const selIsNeg = selPoint.netWorthTRY < 0;
 
   window.__dashNetWorthSeries = pts;
 
@@ -145,7 +174,7 @@ function buildNetWorthTimelineHTML(months12, currentMetrics) {
     <div id="kf-networth-timeline-card" class="kf-card p-5 space-y-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="flex items-center gap-2.5">
-          <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="activity" class="w-4 h-4"></i></span>
+          <span class="p-2 rounded-xl ${selIsNeg ? 'kf-badge-danger' : 'kf-badge-accent'}"><i data-lucide="activity" class="w-4 h-4"></i></span>
           <div>
             <h3 class="font-semibold text-sm sm:text-base">Net Varlık Zaman Çizelgesi</h3>
             <p class="text-xs kf-text-muted">Kasa + Yatırım + Kumbara − Kredi Kartı Borçları (12 Aylık Seyir)</p>
@@ -153,7 +182,7 @@ function buildNetWorthTimelineHTML(months12, currentMetrics) {
         </div>
         <div class="text-left sm:text-right min-w-[155px]">
           <div class="text-[11px] kf-text-muted">${escapeHTML(selPoint.fullLabel)} Net Varlık</div>
-          <div class="text-base font-extrabold font-mono-num kf-text-accent">${fmtDisplay(selPoint.netWorthTRY)}</div>
+          <div class="text-base font-extrabold font-mono-num ${selIsNeg ? 'kf-text-danger' : 'kf-text-accent'}">${fmtDisplay(selPoint.netWorthTRY)}</div>
           <div class="text-[11px] font-mono-num min-h-[16px] ${prevPoint ? (changeFromPrev >= 0 ? 'kf-text-emerald' : 'kf-text-danger') : 'kf-text-muted'}">
             ${prevPoint ? `Önceki aya göre: ${changeFromPrev >= 0 ? '+' : ''}${fmtDisplay(changeFromPrev)}` : 'İlk kayıt ayı'}
           </div>
@@ -161,53 +190,85 @@ function buildNetWorthTimelineHTML(months12, currentMetrics) {
       </div>
 
       <div class="w-full overflow-x-auto">
-        <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full min-w-[440px] h-44 select-none">
+        <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full min-w-[480px] h-48 select-none">
           <defs>
-            <linearGradient id="nw-area-grad" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id="nw-line-grad" x1="0" y1="${topPad}" x2="0" y2="${topPad + plotH}" gradientUnits="userSpaceOnUse">
+              <stop offset="${zeroPct}%" stop-color="var(--accent-primary)" />
+              <stop offset="${zeroPct}%" stop-color="var(--accent-danger)" />
+            </linearGradient>
+            <linearGradient id="nw-area-grad" x1="0" y1="${topPad}" x2="0" y2="${topPad + plotH}" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.24" />
-              <stop offset="100%" stop-color="var(--accent-primary)" stop-opacity="0.01" />
+              <stop offset="${zeroPct}%" stop-color="var(--accent-primary)" stop-opacity="0.03" />
+              <stop offset="${zeroPct}%" stop-color="var(--accent-danger)" stop-opacity="0.04" />
+              <stop offset="100%" stop-color="var(--accent-danger)" stop-opacity="0.24" />
             </linearGradient>
           </defs>
 
-          <line x1="${leftPad}" y1="${topPad + plotH}" x2="${svgW - rightPad}" y2="${topPad + plotH}" stroke="var(--border-color)" stroke-width="1" />
-
-          <path d="${areaPath}" fill="url(#nw-area-grad)" />
-          <path d="${linePath}" fill="none" stroke="var(--accent-primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-
-          ${pts.map((p) => `
-            <g
-              class="cursor-pointer"
-              onclick="selectDashboardMonth(${p.idx})"
-              onmouseenter="onNetWorthPointHover(event, ${p.idx})"
-              onmousemove="moveGlassTooltip(event)"
-              onmouseleave="hideGlassTooltip()"
-            >
-              <circle
-                cx="${p.x}"
-                cy="${p.y}"
-                r="16"
-                fill="transparent"
-                stroke="transparent"
-              />
-              <circle
-                cx="${p.x}"
-                cy="${p.y}"
-                r="${p.isSelected ? '6' : '4'}"
-                fill="${p.isSelected ? 'var(--accent-emerald)' : 'var(--bg-card)'}"
-                stroke="var(--accent-primary)"
-                stroke-width="2.5"
+          <!-- Y EKSENİ DEĞERLERİ VE YATAY KILAVUZ ÇİZGİLERİ -->
+          ${ticks.map((tVal) => {
+            const ty = Math.round(valToY(tVal) * 10) / 10;
+            const isZero = tVal === 0;
+            return `
+              <line
+                x1="${leftPad}"
+                y1="${ty}"
+                x2="${svgW - rightPad}"
+                y2="${ty}"
+                stroke="${isZero ? 'var(--text-muted)' : 'var(--border-color)'}"
+                stroke-width="${isZero ? '1.3' : '1'}"
+                stroke-dasharray="${isZero ? '' : '4 4'}"
+                opacity="${isZero ? '0.65' : '0.8'}"
               />
               <text
-                x="${p.x}"
-                y="${svgH - 5}"
-                text-anchor="middle"
+                x="${leftPad - 8}"
+                y="${ty + 3.5}"
+                text-anchor="end"
                 font-size="10"
-                fill="${p.isSelected ? 'var(--accent-primary)' : 'var(--text-muted)'}"
-                font-weight="${p.isSelected ? '700' : '500'}"
+                fill="${tVal < 0 ? 'var(--accent-danger)' : isZero ? 'var(--text-secondary)' : 'var(--text-muted)'}"
+                font-weight="${isZero ? '700' : '500'}"
                 font-family="JetBrains Mono, monospace"
-              >${escapeHTML(p.shortLabel)}</text>
-            </g>
-          `).join('')}
+              >${escapeHTML(formatAxisMoneyCompact(tVal))}</text>
+            `;
+          }).join('')}
+
+          <path d="${areaPath}" fill="url(#nw-area-grad)" />
+          <path d="${linePath}" fill="none" stroke="url(#nw-line-grad)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+          ${pts.map((p) => {
+            const isNeg = p.netWorthTRY < 0;
+            const strokeColor = isNeg ? 'var(--accent-danger)' : 'var(--accent-primary)';
+            const fillColor = p.isSelected
+              ? (isNeg ? 'var(--accent-danger)' : 'var(--accent-emerald)')
+              : 'var(--bg-card)';
+            return `
+              <g
+                class="cursor-pointer"
+                onclick="selectDashboardMonth(${p.idx})"
+                onmouseenter="onNetWorthPointHover(event, ${p.idx})"
+                onmousemove="moveGlassTooltip(event)"
+                onmouseleave="hideGlassTooltip()"
+              >
+                <circle cx="${p.x}" cy="${p.y}" r="16" fill="transparent" stroke="transparent" />
+                <circle
+                  cx="${p.x}"
+                  cy="${p.y}"
+                  r="${p.isSelected ? '6' : '4'}"
+                  fill="${fillColor}"
+                  stroke="${strokeColor}"
+                  stroke-width="2.5"
+                />
+                <text
+                  x="${p.x}"
+                  y="${svgH - 6}"
+                  text-anchor="middle"
+                  font-size="10"
+                  fill="${p.isSelected ? strokeColor : 'var(--text-muted)'}"
+                  font-weight="${p.isSelected ? '700' : '500'}"
+                  font-family="JetBrains Mono, monospace"
+                >${escapeHTML(p.shortLabel)}</text>
+              </g>
+            `;
+          }).join('')}
         </svg>
       </div>
     </div>
@@ -219,13 +280,14 @@ function onNetWorthPointHover(event, idx) {
   if (!pt) return;
   const prev = idx > 0 ? window.__dashNetWorthSeries?.[idx - 1] : null;
   const diff = prev ? pt.netWorthTRY - prev.netWorthTRY : null;
+  const isNeg = pt.netWorthTRY < 0;
 
   showGlassTooltip(
     event,
     `
       <div class="text-xs font-bold mb-1">${escapeHTML(pt.fullLabel)}</div>
       <div class="space-y-1 text-[11px] font-mono-num">
-        <div class="flex justify-between gap-4"><span class="kf-text-sec">Net Varlık:</span><strong class="kf-text-accent">${fmtDisplay(pt.netWorthTRY)}</strong></div>
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Net Varlık:</span><strong class="${isNeg ? 'kf-text-danger' : 'kf-text-accent'}">${fmtDisplay(pt.netWorthTRY)}</strong></div>
         ${diff !== null ? `<div class="flex justify-between gap-4 border-t kf-divider pt-1 mt-1"><span class="kf-text-sec">Aylık Değişim:</span><strong class="${diff >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${diff >= 0 ? '+' : ''}${fmtDisplay(diff)}</strong></div>` : ''}
       </div>
     `

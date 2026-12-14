@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
+// DiJüzdan v1.6.1 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
 // Hızlı şablonlar, virman/transfer, ortak harcama bölüşümü ve işlem kayıtları
 // =============================================================================
 
@@ -373,10 +373,8 @@ async function handleReceiptScanFile(event) {
 }
 
 function shouldShowBankSelectorForKind(kind, banks) {
-  if (!Array.isArray(banks) || banks.length === 0) return false;
   if (kind === 'transfer' || kind === 'card_expense') return false;
-  if (kind === 'eft_fast') return true;
-  return Boolean(appState.data?.settings?.showBankAccounts);
+  return true;
 }
 
 function openQuickAddModal(editId = null, defaultKind = 'expense') {
@@ -523,11 +521,14 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
           </div>
 
           <div id="qa-bank-wrap" class="${showBankSelector ? '' : 'hidden'}">
-            <label id="qa-bank-label" class="block text-xs kf-text-sec mb-1">${isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı'}</label>
-            <select id="qa-bank" ${isEftFast ? 'required' : ''} class="w-full px-3 py-2 text-sm kf-input">
-              <option value="">${isEftFast ? 'Banka Hesabı Seçin (Zorunlu)' : 'Hesap Seçme'}</option>
-              ${banks.map((b) => `<option value="${b.id}" ${tx && tx.bankAccountId === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
-            </select>
+            <label id="qa-bank-label" class="block text-xs kf-text-sec mb-1">${isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı *'}</label>
+            ${banks.length > 0 ? `
+              <select id="qa-bank" ${showBankSelector ? 'required' : ''} class="w-full px-3 py-2 text-sm kf-input">
+                ${banks.map((b) => `<option value="${b.id}" ${(tx ? tx.bankAccountId === b.id : banks[0]?.id === b.id) ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
+              </select>
+            ` : `
+              <div class="p-2.5 rounded-xl kf-badge-danger text-xs">İşlem eklemek için önce Durum sekmesinden en az bir banka hesabı eklemelisin.</div>
+            `}
           </div>
 
           <div id="qa-card-wrap" class="hidden space-y-2.5 p-3 rounded-xl kf-subtle">
@@ -720,14 +721,10 @@ function onQuickAddKindChange() {
   const bankSelect = document.getElementById('qa-bank');
   const bankLabel = document.getElementById('qa-bank-label');
   if (bankSelect) {
-    bankSelect.required = Boolean(isEftFast && showBank);
-    const firstOpt = bankSelect.options[0];
-    if (firstOpt && firstOpt.value === '') {
-      firstOpt.textContent = isEftFast ? 'Banka Hesabı Seçin (Zorunlu)' : 'Hesap Seçme';
-    }
+    bankSelect.required = Boolean(showBank);
   }
   if (bankLabel) {
-    bankLabel.textContent = isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı';
+    bankLabel.textContent = isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı *';
   }
 
   if (isEftFast) {
@@ -947,8 +944,8 @@ function submitQuickAdd(e, editId) {
       showToast('Lütfen başlık / açıklama gir.', 'warning');
       return;
     }
-    if (isEftFast && !bankAccountId) {
-      showToast('EFT / FAST işlemi için banka hesabı seçmelisin.', 'warning');
+    if (!bankAccountId) {
+      showToast('Bu işlem için bir banka hesabı seçmelisin. Önce banka hesabı eklediğinden emin ol.', 'warning');
       return;
     }
   }

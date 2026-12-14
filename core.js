@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Çekirdek Motoru (core.js)
+// DiJüzdan v1.6.1 — Çekirdek Motoru (core.js)
 // Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
 // Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
 // Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma,
@@ -958,7 +958,7 @@ function computeMetrics() {
     0
   );
   const kumbaraTotalTRY = (savingsGoals || []).reduce(
-    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0),
+    (s, g) => s + Math.max(0, Number(g.currentAmount) || 0) * getCurrencyRate(g.currency || 'TRY'),
     0
   );
   let totalCardDebtTRY = 0;
@@ -1069,7 +1069,11 @@ async function fetchLiveExchangeRates() {
 // 8. TEMA, NAVİGASYON, GİZLİLİK MODU, TOAST & GÜVENLİ VERİ TEMİZLEME
 // =============================================================================
 function applyTheme() {
-  document.documentElement.setAttribute('data-theme', appState.data.settings.theme || 'cream');
+  const theme = appState.data?.settings?.theme || 'cream';
+  document.documentElement.setAttribute('data-theme', theme);
+  try {
+    localStorage.setItem('dijuzdan_last_theme', theme);
+  } catch {}
 }
 
 function setTheme(theme) {

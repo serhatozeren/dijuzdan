@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
+// DiJüzdan v1.6.1 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
 // Beklenen gelirler, kısmi tahsilat, planlı/sabit ödemeler ve geçen ay aktarımı
 // =============================================================================
 
@@ -89,15 +89,16 @@ function openPartialCollectModal(id) {
             <input id="pt-amount" type="text" required placeholder="500" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
           </div>
 
-          ${appState.data.settings.showBankAccounts && banks.length > 0 ? `
-            <div>
-              <label class="block text-xs kf-text-sec mb-1">Giriş Yapılacak Hesap</label>
-              <select id="pt-bank" class="w-full px-3 py-2 text-sm kf-input">
-                <option value="">Hesap Seçme</option>
-                ${banks.map((b) => `<option value="${b.id}" ${tx.bankAccountId === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Giriş Yapılacak Banka Hesabı *</label>
+            ${banks.length > 0 ? `
+              <select id="pt-bank" required class="w-full px-3 py-2 text-sm kf-input">
+                ${banks.map((b) => `<option value="${b.id}" ${(tx.bankAccountId ? tx.bankAccountId === b.id : banks[0]?.id === b.id) ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
               </select>
-            </div>
-          ` : ''}
+            ` : `
+              <div class="p-2.5 rounded-xl kf-badge-danger text-xs">Tahsilat yapmak için önce en az bir banka hesabı eklemelisin.</div>
+            `}
+          </div>
 
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
@@ -129,6 +130,10 @@ function submitPartialCollect(e, id) {
   }
 
   const bankId = document.getElementById('pt-bank')?.value || tx.bankAccountId || null;
+  if (!bankId) {
+    showToast('Tahsilat için bir banka hesabı seçmelisin.', 'warning');
+    return;
+  }
   pushUndoSnapshot();
 
   const remaining = Math.round((currentRem - partialAmt) * 100) / 100;
@@ -166,6 +171,14 @@ function submitPartialCollect(e, id) {
 function collectIncome(id) {
   const tx = appState.data.transactions.find((t) => t.id === id);
   if (!tx) return;
+  const banks = appState.data.bankAccounts || [];
+  if (banks.length === 0) {
+    showToast('Tahsilat yapmak için önce en az bir banka hesabı eklemelisin.', 'warning');
+    return;
+  }
+  if (!tx.bankAccountId || !banks.some((b) => b.id === tx.bankAccountId)) {
+    tx.bankAccountId = banks[0].id;
+  }
   pushUndoSnapshot();
   tx.kind = 'income';
   tx.status = 'realized';
@@ -173,7 +186,8 @@ function collectIncome(id) {
   applyTxToBankBalance(tx, 1);
   persist();
   renderApp();
-  showToast(`"${tx.title}" tahsil edildi ve kasaya eklendi.`, 'success', { allowUndo: true });
+  const bankName = banks.find((b) => b.id === tx.bankAccountId)?.name || 'hesabına';
+  showToast(`"${tx.title}" tahsil edildi ve ${bankName} hesabına eklendi.`, 'success', { allowUndo: true });
 }
 
 function toggleCertainty(id) {
@@ -255,6 +269,14 @@ function renderUpcomingExpense(container, metrics) {
 function payExpense(id) {
   const tx = appState.data.transactions.find((t) => t.id === id);
   if (!tx) return;
+  const banks = appState.data.bankAccounts || [];
+  if (banks.length === 0) {
+    showToast('Ödeme yapmak için önce en az bir banka hesabı eklemelisin.', 'warning');
+    return;
+  }
+  if (!tx.bankAccountId || !banks.some((b) => b.id === tx.bankAccountId)) {
+    tx.bankAccountId = banks[0].id;
+  }
   pushUndoSnapshot();
   tx.kind = 'expense';
   tx.status = 'realized';
@@ -262,7 +284,8 @@ function payExpense(id) {
   applyTxToBankBalance(tx, 1);
   persist();
   renderApp();
-  showToast(`"${tx.title}" ödendi ve kasadan düşüldü.`, 'success', { allowUndo: true });
+  const bankName = banks.find((b) => b.id === tx.bankAccountId)?.name || 'hesabından';
+  showToast(`"${tx.title}" ödendi ve ${bankName} hesabından düşüldü.`, 'success', { allowUndo: true });
 }
 
 function cloneLastMonthFixed() {

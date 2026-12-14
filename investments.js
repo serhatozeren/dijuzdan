@@ -1,6 +1,7 @@
 // =============================================================================
-// DiJüzdan v1.6 — Yatırım Portföyü Ekranı Modülü (investments.js)
-// Kasa dışı yatırım varlıkları, altın alt türleri, portföy donut grafiği ve kâr/zarar
+// DiJüzdan v1.6.1 — Yatırım Portföyü Ekranı Modülü (investments.js)
+// Kasa dışı yatırım varlıkları, altın alt türleri, varlık satışı (nakde çevirme),
+// portföy donut grafiği ve kâr/zarar
 // =============================================================================
 
 const GOLD_SUBTYPES = [
@@ -85,7 +86,7 @@ function renderInvestments(container) {
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div class="lg:col-span-8 kf-card overflow-hidden">
           <div class="p-4 border-b kf-divider flex items-center justify-between flex-wrap gap-2">
-            <div><h3 class="font-semibold text-sm">Portföy Varlıkları (Kasa Dışı)</h3><p class="text-xs kf-text-muted">Güncel fiyatları doğrudan tablo içinden düzenle</p></div>
+            <div><h3 class="font-semibold text-sm">Portföy Varlıkları (Kasa Dışı)</h3><p class="text-xs kf-text-muted">Güncel fiyatları doğrudan tablo içinden düzenle veya varlık satıp nakde çevir</p></div>
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -127,7 +128,7 @@ function renderInvestments(container) {
                   <th class="p-2.5 sm:p-3.5">Güncel (₺)</th>
                   <th class="p-2.5 sm:p-3.5">Değer</th>
                   <th class="p-2.5 sm:p-3.5">Kâr/Zarar</th>
-                  <th class="p-2 sm:p-3.5"></th>
+                  <th class="p-2 sm:p-3.5 text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody class="divide-y kf-divider">
@@ -153,7 +154,12 @@ function renderInvestments(container) {
                       <td class="p-2.5 sm:p-3.5"><input type="number" step="any" value="${inv.currentPrice}" onchange="updateInvPrice('${inv.id}', this.value)" class="w-16 sm:w-24 px-1.5 sm:px-2 py-1 font-mono-num text-xs kf-input" /></td>
                       <td class="p-2.5 sm:p-3.5 font-mono-num font-semibold whitespace-nowrap">${fmtDisplay(v)}</td>
                       <td class="p-2.5 sm:p-3.5 font-mono-num font-semibold whitespace-nowrap ${p >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${p >= 0 ? '+' : ''}${formatPercentTR(pr, 1)}%</td>
-                      <td class="p-2 sm:p-3.5 whitespace-nowrap"><button onclick="deleteInv('${inv.id}')" class="kf-text-danger hover:underline">Sil</button></td>
+                      <td class="p-2 sm:p-3.5 whitespace-nowrap text-right">
+                        <div class="inline-flex items-center gap-2">
+                          <button onclick="openSellInvestmentModal('${inv.id}')" class="px-2 py-1 rounded-lg kf-badge-emerald font-semibold hover:opacity-85 transition-opacity" title="Sat / Nakde Çevir">Sat</button>
+                          <button onclick="deleteInv('${inv.id}')" class="kf-text-danger hover:underline">Sil</button>
+                        </div>
+                      </td>
                     </tr>
                   `;
                 }).join('')}
@@ -240,6 +246,171 @@ function addInvestment(e) {
   persist();
   showToast('Varlık portföye eklendi.');
   renderApp();
+}
+
+// =============================================================================
+// VARLIK SATIŞI / NAKDE ÇEVİRME MODALI
+// =============================================================================
+function openSellInvestmentModal(invId) {
+  const inv = (appState.data.investments || []).find((i) => i.id === invId);
+  if (!inv) return;
+  const banks = appState.data.bankAccounts || [];
+  const goldSub = inv.type === 'Altın' ? inferGoldSubtype(inv) : null;
+  const unitLabel = goldSub ? goldSub.unit : 'adet';
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  root.innerHTML = `
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="font-bold text-lg">Varlık Sat / Nakde Çevir</h3>
+            <p class="text-xs kf-text-muted">${escapeHTML(inv.name)} • Mevcut: <strong class="font-mono-num">${inv.quantity} ${escapeHTML(unitLabel)}</strong></p>
+          </div>
+          <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg kf-text-muted">✕</button>
+        </div>
+
+        <form onsubmit="submitSellInvestment(event, '${inv.id}')" class="space-y-3.5">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="text-xs kf-text-sec">Satılacak Miktar (${escapeHTML(unitLabel)})</label>
+                <button type="button" onclick="document.getElementById('sell-inv-qty').value='${inv.quantity}'; updateSellInvPreview('${inv.id}');" class="text-[10px] font-semibold kf-text-accent hover:underline">Tümü</button>
+              </div>
+              <input id="sell-inv-qty" type="text" required value="${inv.quantity}" oninput="updateSellInvPreview('${inv.id}')" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Satış Birim Fiyatı (₺)</label>
+              <input id="sell-inv-price" type="text" required value="${inv.currentPrice}" oninput="updateSellInvPreview('${inv.id}')" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+            </div>
+          </div>
+
+          <div id="sell-inv-preview" class="p-3.5 rounded-xl kf-subtle space-y-1.5 text-xs"></div>
+
+          <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
+            <input id="sell-inv-sync-cash" type="checkbox" checked onchange="document.getElementById('sell-inv-bank-wrap')?.classList.toggle('hidden', !this.checked)" class="mt-0.5 w-4 h-4 rounded shrink-0" />
+            <div class="text-xs">
+              <div class="font-semibold">Satış Tutarını Kasaya / Banka Hesabına Aktar</div>
+              <div class="kf-text-muted mt-0.5">Günlük Akış'a satış geliri ekler ve seçtiğin hesabın bakiyesini artırır.</div>
+            </div>
+          </label>
+
+          <div id="sell-inv-bank-wrap">
+            <label class="block text-xs kf-text-sec mb-1">Aktarılacak Banka Hesabı *</label>
+            ${banks.length > 0 ? `
+              <select id="sell-inv-bank" required class="w-full px-3 py-2 text-sm kf-input">
+                ${banks.map((b) => `<option value="${b.id}">${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
+              </select>
+            ` : `
+              <div class="p-2.5 rounded-xl kf-badge-danger text-xs">Satış tutarını aktarmak için önce en az bir banka hesabı eklemelisin.</div>
+            `}
+          </div>
+
+          <div class="pt-1 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold text-white" style="background: var(--accent-emerald);">Satışı Onayla</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  updateSellInvPreview(inv.id);
+}
+
+function updateSellInvPreview(invId) {
+  const inv = (appState.data.investments || []).find((i) => i.id === invId);
+  const el = document.getElementById('sell-inv-preview');
+  if (!inv || !el) return;
+
+  const qty = Math.max(0, evaluateMathExpression(document.getElementById('sell-inv-qty')?.value) || 0);
+  const price = Math.max(0, evaluateMathExpression(document.getElementById('sell-inv-price')?.value) || 0);
+  const totalTRY = qty * price;
+  const costTRY = qty * (Number(inv.avgCost) || 0);
+  const profitTRY = totalTRY - costTRY;
+  const profitPct = costTRY > 0 ? (profitTRY / costTRY) * 100 : 0;
+  const overLimit = qty > Number(inv.quantity) + 0.000001;
+
+  el.innerHTML = `
+    <div class="flex justify-between items-center">
+      <span class="kf-text-muted">Eline Geçecek Tutar:</span>
+      <strong class="font-mono-num text-sm kf-text-accent">${fmtDisplay(totalTRY)}</strong>
+    </div>
+    <div class="flex justify-between items-center">
+      <span class="kf-text-muted">Gerçekleşen Kâr / Zarar:</span>
+      <strong class="font-mono-num ${profitTRY >= 0 ? 'kf-text-emerald' : 'kf-text-danger'}">${profitTRY >= 0 ? '+' : ''}${fmtDisplay(profitTRY)} (${profitPct >= 0 ? '+' : ''}${formatPercentTR(profitPct, 1)}%)</strong>
+    </div>
+    ${overLimit ? `<div class="text-[11px] kf-text-danger font-semibold pt-1">Uyarı: Elindeki miktardan (${inv.quantity}) fazlasını satamazsın.</div>` : ''}
+  `;
+}
+
+function submitSellInvestment(e, invId) {
+  e.preventDefault();
+  const inv = (appState.data.investments || []).find((i) => i.id === invId);
+  if (!inv) return;
+
+  const sellQty = evaluateMathExpression(document.getElementById('sell-inv-qty')?.value);
+  const sellPrice = evaluateMathExpression(document.getElementById('sell-inv-price')?.value);
+
+  if (!sellQty || sellQty <= 0 || sellPrice === null || sellPrice < 0) {
+    showToast('Lütfen geçerli bir miktar ve satış fiyatı gir.', 'warning');
+    return;
+  }
+
+  const currentQty = Number(inv.quantity) || 0;
+  if (sellQty > currentQty + 0.000001) {
+    showToast(`Elindeki miktardan (${currentQty}) fazlasını satamazsın.`, 'warning');
+    return;
+  }
+
+  const syncCash = document.getElementById('sell-inv-sync-cash')?.checked;
+  const bankId = document.getElementById('sell-inv-bank')?.value || null;
+  if (syncCash && !bankId) {
+    showToast('Satış tutarını aktarmak için bir banka hesabı seçmelisin.', 'warning');
+    return;
+  }
+  const totalProceedsTRY = Math.round(sellQty * sellPrice * 100) / 100;
+  const realizedProfitTRY = Math.round((sellPrice - (Number(inv.avgCost) || 0)) * sellQty * 100) / 100;
+  const goldSub = inv.type === 'Altın' ? inferGoldSubtype(inv) : null;
+  const unitSuffix = goldSub ? ` ${goldSub.unit}` : ' adet';
+
+  pushUndoSnapshot();
+
+  const remainingQty = Math.round((currentQty - sellQty) * 1000000) / 1000000;
+  if (remainingQty <= 0.000001) {
+    appState.data.investments = appState.data.investments.filter((i) => i.id !== invId);
+  } else {
+    inv.quantity = remainingQty;
+  }
+
+  if (syncCash && totalProceedsTRY > 0) {
+    const tx = {
+      id: uid(),
+      kind: 'income',
+      status: 'realized',
+      title: `${inv.name} (Yatırım Satışı)`,
+      amount: totalProceedsTRY,
+      currency: 'TRY',
+      rateToTRY: 1,
+      date: getTodayISO(),
+      category: 'Diğer Gelir',
+      bankAccountId: bankId,
+      tags: ['yatırım-satışı'],
+      note: `${sellQty}${unitSuffix} × ${sellPrice.toLocaleString('tr-TR')} ₺ • Kâr/Zarar: ${realizedProfitTRY >= 0 ? '+' : ''}${realizedProfitTRY.toLocaleString('tr-TR')} ₺`
+    };
+    appState.data.transactions.unshift(tx);
+    applyTxToBankBalance(tx, 1);
+  }
+
+  persist();
+  closeModal();
+  renderApp();
+  showToast(
+    `${inv.name} satıldı (${fmtDisplay(totalProceedsTRY)})${syncCash ? ' ve hesabına aktarıldı!' : '.'}`,
+    'success',
+    { allowUndo: true }
+  );
 }
 
 async function fetchLiveInvestmentPrices() {

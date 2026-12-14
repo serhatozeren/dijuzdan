@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Kredilerim Modülü (loans.js)
+// DiJüzdan v1.6.1 — Kredilerim Modülü (loans.js)
 // Çekilen banka, faiz oranı, toplam geri ödeme, taksit sayacı, ödeme günü,
 // tek tıkla taksit ödeme (Undo destekli) ve takvime (.ics) aktarım
 // =============================================================================

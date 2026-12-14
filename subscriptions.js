@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6 — Abonelik Merkezi Modülü (subscriptions.js)
+// DiJüzdan v1.6.1 — Abonelik Merkezi Modülü (subscriptions.js)
 // Düzenli abonelikler, aylık/yıllık maliyet hesabı, duraklatma ve ödeme kaydı
 // =============================================================================
 
