@@ -4,7 +4,7 @@
 // metro, zayıf bağlantı) açılmasını sağlar; bağlantı gelince buluta senkronize eder.
 // =============================================================================
 
-const CACHE_NAME = 'dijuzdan-v1-6-offline-v1';
+const CACHE_NAME = 'dijuzdan-v1-6-1-offline-v1';
 const STATIC_ASSETS = [
   './',
   './index.html',

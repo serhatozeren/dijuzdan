@@ -2368,7 +2368,6 @@ function renderApp() {
 }
 
 async function bootApp() {
-  applyTheme();
   const client = initSupabase();
 
   if (!client) {
