@@ -1,10 +1,10 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Service Worker (sw.js)
+// DiJüzdan v1.6 — Service Worker (sw.js)
 // Uygulama kabuğunu ve statik varlıkları önbelleğe alarak çevrimdışı (uçak,
 // metro, zayıf bağlantı) açılmasını sağlar; bağlantı gelince buluta senkronize eder.
 // =============================================================================
 
-const CACHE_NAME = 'dijuzdan-v1-5-offline-v2';
+const CACHE_NAME = 'dijuzdan-v1-6-offline-v1';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const STATIC_ASSETS = [
   './ics-export.js',
   './goals.js',
   './subscriptions.js',
+  './loans.js',
   './dashboard.js',
   './flow.js',
   './upcoming.js',

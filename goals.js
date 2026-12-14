@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
+// DiJüzdan v1.6 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
 // Hedef oluşturma, düzenleme, silme ve kasadan/hesaptan kumbara aktarımları
 // =============================================================================
 
@@ -164,7 +164,19 @@ function saveSavingsGoal(e, editId) {
 }
 
 function deleteSavingsGoal(id) {
+  const goal = (appState.data.savingsGoals || []).find((g) => g.id === id);
+  if (!goal) return;
   pushUndoSnapshot();
+  if (typeof recordRecentlyDeleted === 'function') {
+    recordRecentlyDeleted({
+      entityType: 'goal',
+      typeLabel: 'Kumbara Hedefi',
+      title: goal.name,
+      subtitle: `Hedef: ${fmtDisplay(goal.targetAmount, true)}`,
+      amountText: fmtDisplay(goal.currentAmount, true),
+      payload: JSON.parse(JSON.stringify(goal))
+    });
+  }
   appState.data.savingsGoals = (appState.data.savingsGoals || []).filter((g) => g.id !== id);
   persist();
   renderApp();

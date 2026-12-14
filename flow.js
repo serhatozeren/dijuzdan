@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Günlük Akış Ekranı Modülü (flow.js)
+// DiJüzdan v1.6 — Günlük Akış Ekranı Modülü (flow.js)
 // Harcama ısı haritası takvimi, odak kaybetmeyen arama ve filtreleme
 // =============================================================================
 
@@ -37,7 +37,11 @@ function getFilteredDailyFlowData(metrics) {
         if (getMonthKey(tx.date) !== monthKey) return false;
       }
 
-      if (appState.flowTypeFilter !== 'all' && tx.kind !== appState.flowTypeFilter) return false;
+      if (appState.flowTypeFilter === 'eft_fast') {
+        if (!tx.isEftFast) return false;
+      } else if (appState.flowTypeFilter !== 'all' && tx.kind !== appState.flowTypeFilter) {
+        return false;
+      }
       if (appState.flowActiveTag && !(tx.tags || []).includes(appState.flowActiveTag)) return false;
       if (appState.flowSearch.trim()) {
         const q = appState.flowSearch.toLowerCase().replace(/^#/, '');
@@ -50,12 +54,16 @@ function getFilteredDailyFlowData(metrics) {
 
   let pInc = 0;
   let pExp = 0;
+  let pFees = 0;
   filtered.forEach((t) => {
     if (t.kind === 'transfer') return;
     const v = getAmountTRY(t);
     if (t.kind === 'income') pInc += v;
     else if (t.kind === 'expense') pExp += v;
+    if (Number(t.bankFeeTRY) > 0) pFees += Number(t.bankFeeTRY);
   });
+
+  const totalAllFees = realized.reduce((sum, t) => sum + Math.max(0, Number(t.bankFeeTRY) || 0), 0);
 
   let periodTitle = `${MONTHS_TR[calMonth]} ${calYear}`;
   if (appState.flowSelectedDay) periodTitle = `Seçili Gün: ${formatDateTR(appState.flowSelectedDay)}`;
@@ -88,10 +96,10 @@ function getFilteredDailyFlowData(metrics) {
     `;
   }
 
-  return { allTags, calYear, calMonth, filtered, pInc, pExp, periodTitle, calCells };
+  return { allTags, calYear, calMonth, filtered, pInc, pExp, pFees, totalAllFees, periodTitle, calCells };
 }
 
-function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp) {
+function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees = 0, totalAllFees = 0) {
   const hasActiveFilter = Boolean(appState.flowActiveTag || appState.flowSelectedDay || appState.flowSearch);
 
   return `
@@ -103,10 +111,11 @@ function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp) {
         ${hasActiveFilter ? `<button onclick="clearFlowFilters()" class="text-xs kf-text-danger hover:underline ml-2">Filtreleri Temizle</button>` : ''}
       </div>
     ` : ''}
-    <div class="pt-2 border-t kf-divider flex flex-wrap gap-4 text-xs">
+    <div class="pt-2 border-t kf-divider flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
       <span>Gelir: <strong class="kf-text-emerald font-mono-num">+${fmtDisplay(pInc)}</strong></span>
       <span>Gider: <strong class="kf-text-danger font-mono-num">-${fmtDisplay(pExp)}</strong></span>
       <span>Net: <strong class="font-mono-num ${pInc - pExp >= 0 ? 'kf-text-accent' : 'kf-text-danger'}">${fmtDisplay(pInc - pExp)}</strong></span>
+      ${pFees > 0 || totalAllFees > 0 ? `<span>Banka Komisyonu: <strong class="kf-text-amber font-mono-num">-${fmtDisplay(pFees)}</strong>${totalAllFees > pFees ? ` <span class="kf-text-muted">(Genel: -${fmtDisplay(totalAllFees)})</span>` : ''}</span>` : ''}
       <span class="ml-auto kf-text-muted">${filtered.length} kayıt</span>
     </div>
   `;
@@ -122,16 +131,22 @@ function buildFlowTxListHTML(filtered) {
       ${filtered.map((tx) => {
         const isInc = tx.kind === 'income';
         const isTr = tx.kind === 'transfer';
+        const feeTRY = Math.max(0, Number(tx.bankFeeTRY) || 0);
         const fromBankName = tx.bankAccountId ? appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId)?.name : '';
         const toBankName = tx.toBankAccountId ? appState.data.bankAccounts.find((b) => b.id === tx.toBankAccountId)?.name : '';
         const amountColor = isTr ? 'kf-text-accent' : isInc ? 'kf-text-emerald' : 'kf-text-danger';
         const amountPrefix = isTr ? '⇄ ' : isInc ? '+' : '-';
+        const displayMainAmount =
+          feeTRY > 0 && tx.currency === 'TRY'
+            ? formatMoney(Number(tx.amount) + feeTRY, 'TRY')
+            : formatMoney(tx.amount, tx.currency);
 
         return `
           <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div class="font-medium text-sm flex items-center gap-2 flex-wrap">
                 <span>${escapeHTML(tx.title)}</span>
+                ${tx.isEftFast ? '<span class="text-[10px] px-1.5 py-0.5 rounded-md kf-badge-amber font-semibold">EFT / FAST</span>' : ''}
                 <span class="text-[11px] px-2 py-0.5 rounded-md ${isTr ? 'kf-badge-accent font-semibold' : 'kf-subtle kf-text-sec'}">${isTr ? 'Transfer' : escapeHTML(tx.category)}</span>
               </div>
               <div class="text-xs kf-text-muted mt-1 flex flex-wrap gap-2">
@@ -142,12 +157,18 @@ function buildFlowTxListHTML(filtered) {
               </div>
             </div>
             <div class="flex items-center justify-between sm:justify-end gap-2.5">
-              <div class="text-right">
-                <div class="font-mono-num font-bold text-sm ${amountColor}">${amountPrefix}${formatMoney(tx.amount, tx.currency)}</div>
-                ${tx.currency !== 'TRY' ? `<div class="text-[11px] font-mono-num kf-text-muted">≈ ${fmtDisplay(getAmountTRY(tx))}</div>` : ''}
+              <div class="text-left sm:text-right">
+                <div class="font-mono-num font-bold text-sm ${amountColor}">${amountPrefix}${displayMainAmount}</div>
+                ${feeTRY > 0 && tx.currency === 'TRY'
+                  ? `<div class="text-[11px] font-mono-num kf-text-muted">${formatMoney(tx.amount, 'TRY')} + ${formatMoney(feeTRY, 'TRY')} komisyon</div>`
+                  : tx.currency !== 'TRY'
+                  ? `<div class="text-[11px] font-mono-num kf-text-muted">≈ ${fmtDisplay(getAmountTRY(tx))}${feeTRY > 0 ? ` (+${formatMoney(feeTRY, 'TRY')} kom.)` : ''}</div>`
+                  : ''}
               </div>
-              <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
-              <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+              </div>
             </div>
           </div>
         `;
@@ -166,15 +187,15 @@ function updateDailyFlowPartial() {
   }
 
   const metrics = computeMetrics();
-  const { allTags, filtered, pInc, pExp, periodTitle } = getFilteredDailyFlowData(metrics);
+  const { allTags, filtered, pInc, pExp, pFees, totalAllFees, periodTitle } = getFilteredDailyFlowData(metrics);
 
   if (periodLabelEl) periodLabelEl.textContent = periodTitle;
-  summaryEl.innerHTML = buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp);
+  summaryEl.innerHTML = buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees, totalAllFees);
   listEl.innerHTML = buildFlowTxListHTML(filtered);
 }
 
 function renderDailyFlow(container, metrics) {
-  const { allTags, calYear, calMonth, filtered, pInc, pExp, periodTitle, calCells } = getFilteredDailyFlowData(metrics);
+  const { allTags, calYear, calMonth, filtered, pInc, pExp, pFees, totalAllFees, periodTitle, calCells } = getFilteredDailyFlowData(metrics);
 
   container.innerHTML = `
     <div class="space-y-5">
@@ -214,13 +235,13 @@ function renderDailyFlow(container, metrics) {
         <div class="flex flex-col sm:flex-row gap-3">
           <input id="flow-search-input" type="text" value="${escapeHTML(appState.flowSearch)}" oninput="setFlowSearch(this.value)" placeholder="Açıklama, tutar, kategori veya #etiket ara..." class="flex-1 px-4 py-2 text-sm kf-input" />
           <div class="flex flex-wrap items-center gap-1.5">
-            ${[['all', 'Tümü'], ['income', 'Gelir'], ['expense', 'Gider'], ['transfer', 'Transfer']].map(([id, lbl]) => `
+            ${[['all', 'Tümü'], ['income', 'Gelir'], ['expense', 'Gider'], ['eft_fast', 'EFT/FAST'], ['transfer', 'Transfer']].map(([id, lbl]) => `
               <button onclick="setFlowTypeFilter('${id}')" class="px-3 py-2 rounded-xl text-xs font-medium border kf-divider" style="${appState.flowTypeFilter === id ? 'background: var(--accent-primary); color: #fff; border-color: var(--accent-primary);' : 'color: var(--text-secondary);'}">${lbl}</button>
             `).join('')}
           </div>
         </div>
         <div id="flow-filter-summary" class="space-y-3">
-          ${buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp)}
+          ${buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees, totalAllFees)}
         </div>
       </div>
 

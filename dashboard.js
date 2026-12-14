@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
+// DiJüzdan v1.6 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
 // 12 aylık gelir/gider grafiği, kategori dağılımı, yaklaşan ödeme uyarıları,
 // aylık içgörüler, banka hesapları, "Alırsam Ne Olur?" simülatörü ve
 // Tek Tıkla Aylık Finansal Karne (PDF / Yazdır)
@@ -388,9 +388,10 @@ function renderDashboard(container, metrics) {
   window.__dashCatTotal = totalCatTRY;
 
   const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
+  const totalDebtTRY = (metrics.totalCardDebtTRY || 0) + (metrics.totalLoanDebtTRY || 0);
   const netWorthSub =
-    metrics.totalCardDebtTRY > 0
-      ? `Brüt: ${fmtDisplay(metrics.toplamVarlikTRY)} • Kart borcu: -${fmtDisplay(metrics.totalCardDebtTRY)}`
+    totalDebtTRY > 0
+      ? `Brüt: ${fmtDisplay(metrics.toplamVarlikTRY)} • Borç: -${fmtDisplay(totalDebtTRY)}`
       : metrics.kumbaraTotalTRY > 0
       ? `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım + ${fmtDisplay(metrics.kumbaraTotalTRY)} kumbara`
       : `Kasa + ${fmtDisplay(metrics.yatirimDegerTRY)} yatırım`;
@@ -831,7 +832,20 @@ function saveBankAccount(e, editId) {
 }
 
 function deleteBankAccount(id) {
+  const bank = appState.data.bankAccounts.find((b) => b.id === id);
+  if (!bank) return;
   pushUndoSnapshot();
+  if (typeof recordRecentlyDeleted === 'function') {
+    recordRecentlyDeleted({
+      entityType: 'bank_account',
+      typeLabel: 'Banka Hesabı',
+      title: bank.name,
+      subtitle: bank.type || 'Hesap',
+      amount: bank.balance,
+      currency: bank.currency || 'TRY',
+      payload: JSON.parse(JSON.stringify(bank))
+    });
+  }
   appState.data.bankAccounts = appState.data.bankAccounts.filter((b) => b.id !== id);
   persist();
   renderApp();
@@ -882,16 +896,37 @@ function buildUpcomingAlertsHTML() {
   if (typeof computeCardStats === 'function') {
     (appState.data.creditCards || []).forEach((card) => {
       const st = computeCardStats(card);
-      if (st.periodDueTotal <= 0) return;
+      if (st.periodDueTotal <= 0 || st.isMinPaidThisMonth) return;
       const daysToDue = getDaysUntilDayOfMonth(card.dueDay);
       if (daysToDue <= 3) {
         const dayText = daysToDue === 0 ? 'son ödeme günü BUGÜN' : `son ödeme tarihine ${daysToDue} gün kaldı`;
+        const minText =
+          st.minPaymentAmount > 0
+            ? ` <span class="kf-text-muted">(Asgari: <strong class="font-mono-num">${fmtDisplay(st.minPaymentAmount)}</strong>)</span>`
+            : '';
         alerts.push({
           urgent: daysToDue <= 1,
           icon: 'credit-card',
-          text: `<strong>${escapeHTML(card.name)}</strong> ${dayText} — <strong class="font-mono-num">${fmtDisplay(st.periodDueTotal)}</strong>`,
+          text: `<strong>${escapeHTML(card.name)}</strong> ${dayText} — <strong class="font-mono-num">${fmtDisplay(st.periodDueTotal)}</strong>${minText}`,
           actionLabel: 'Öde',
           actionJs: `openPayCardModal('${card.id}')`
+        });
+      }
+    });
+  }
+
+  if (typeof computeLoanStats === 'function') {
+    (appState.data.loans || []).forEach((loan) => {
+      const st = computeLoanStats(loan);
+      if (st.isClosed || st.isPaidThisMonth) return;
+      if (st.daysToPayment <= 3) {
+        const dayText = st.daysToPayment === 0 ? 'taksit günü BUGÜN' : `taksit gününe ${st.daysToPayment} gün kaldı`;
+        alerts.push({
+          urgent: st.daysToPayment <= 1,
+          icon: 'landmark',
+          text: `<strong>${escapeHTML(loan.name)}</strong> ${dayText} (${st.paidInst + 1}/${st.totalInst}) — <strong class="font-mono-num">${fmtDisplay(st.monthlyInstallment)}</strong>`,
+          actionLabel: 'Öde',
+          actionJs: `openPayLoanInstallmentModal('${loan.id}')`
         });
       }
     });

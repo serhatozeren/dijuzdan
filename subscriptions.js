@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Abonelik Merkezi Modülü (subscriptions.js)
+// DiJüzdan v1.6 — Abonelik Merkezi Modülü (subscriptions.js)
 // Düzenli abonelikler, aylık/yıllık maliyet hesabı, duraklatma ve ödeme kaydı
 // =============================================================================
 
@@ -85,17 +85,18 @@ function buildSubscriptionsPanelHTML() {
                     ${bankName ? `<span>• ${escapeHTML(bankName)}</span>` : ''}
                   </div>
                 </div>
-
-                <div class="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
-                  <div class="text-right mr-1">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
+                  <div class="text-left sm:text-right sm:mr-1">
                     <div class="font-mono-num font-bold text-sm kf-text-danger">-${formatMoney(sub.amount, sub.currency || 'TRY')}</div>
                     <div class="text-[11px] font-mono-num kf-text-muted">Yıllık: ${fmtDisplay(yearlyTRY)}</div>
                   </div>
-                  ${isActive ? `<button onclick="paySubscriptionNow('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-white text-xs font-medium" style="background-color: var(--accent-danger);" title="Bu ayın ödemesini Günlük Akış'a gider olarak işle">✓ Ödendi</button>` : ''}
-                  <button onclick="exportSubscriptionToICS('${sub.id}')" class="px-2 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Yenilemeyi Takvime (.ics) Aktar">Takvim</button>
-                  <button onclick="toggleSubscriptionActive('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">${isActive ? 'Duraklat' : 'Aktifleştir'}</button>
-                  <button onclick="openSubscriptionModal('${sub.id}')" class="px-2 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
-                  <button onclick="deleteSubscription('${sub.id}')" class="px-2 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    ${isActive ? `<button onclick="paySubscriptionNow('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-white text-xs font-medium" style="background-color: var(--accent-danger);" title="Bu ayın ödemesini Günlük Akış'a gider olarak işle">✓ Ödendi</button>` : ''}
+                    <button onclick="exportSubscriptionToICS('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Yenilemeyi Takvime (.ics) Aktar">Takvim</button>
+                    <button onclick="toggleSubscriptionActive('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">${isActive ? 'Duraklat' : 'Aktifleştir'}</button>
+                    <button onclick="openSubscriptionModal('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                    <button onclick="deleteSubscription('${sub.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                  </div>
                 </div>
               </div>
             `;
@@ -262,6 +263,17 @@ function deleteSubscription(id) {
   const sub = (appState.data.subscriptions || []).find((s) => s.id === id);
   if (!sub) return;
   pushUndoSnapshot();
+  if (typeof recordRecentlyDeleted === 'function') {
+    recordRecentlyDeleted({
+      entityType: 'subscription',
+      typeLabel: 'Abonelik',
+      title: sub.name,
+      subtitle: `${sub.cycle === 'yearly' ? 'Yıllık' : 'Aylık'} • Her ayın ${sub.billingDay || 1}. günü`,
+      amount: sub.amount,
+      currency: sub.currency || 'TRY',
+      payload: JSON.parse(JSON.stringify(sub))
+    });
+  }
   appState.data.subscriptions = (appState.data.subscriptions || []).filter((s) => s.id !== id);
   persist();
   renderApp();

@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Kredi Kartları Modülü (cards.js)
+// DiJüzdan v1.6 — Kredi Kartları Modülü (cards.js)
 // 18 Gradient Kart Teması, Canlı Önizleme, Faizli Taksit Hesaplama,
 // Ekstre Ödeme + Dönem Kapatma & Taksit İlerletme ve Geri Al (Undo) Desteği
 // =============================================================================
@@ -37,6 +37,19 @@ function computeCardExpenseTotals(exp) {
 }
 
 // Kredi kartının toplam kullanılan limit, kalan limit ve bu dönem borcu hesabı
+function getDefaultMinPaymentRate(limit) {
+  const lim = Number(limit) || 0;
+  if (lim > 200000) return 40;
+  if (lim > 100000) return 30;
+  return 20;
+}
+
+function getCardMinPaymentRate(card) {
+  const custom = Number(card?.minPaymentRate);
+  if (Number.isFinite(custom) && custom > 0 && custom <= 100) return custom;
+  return getDefaultMinPaymentRate(card?.limit);
+}
+
 function computeCardStats(card) {
   const exps = appState.data.cardExpenses.filter((e) => e.cardId === card.id);
   let rawUsedLimit = 0;
@@ -57,10 +70,32 @@ function computeCardStats(card) {
   const paid = Math.max(0, Number(card.paidAmount) || 0);
   const netUsedLimit = Math.max(0, Math.round((rawUsedLimit - paid) * 100) / 100);
   const availableLimit = Math.max(0, Math.round(((Number(card.limit) || 0) - netUsedLimit) * 100) / 100);
-  const periodDueTotal = Math.max(
+  const rawPeriodDue = Math.round((currentPeriodPrincipal + currentPeriodInterest) * 100) / 100;
+  const periodDueTotal = Math.max(0, Math.round((rawPeriodDue - paid) * 100) / 100);
+
+  // Yapılan kısmi/asgari ödeme önce dönemin taksit faizinden düşer
+  const remainingPeriodInterest = Math.max(
     0,
-    Math.round((currentPeriodPrincipal + currentPeriodInterest - paid) * 100) / 100
+    Math.round((currentPeriodInterest - paid) * 100) / 100
   );
+
+  const minPaymentRate = getCardMinPaymentRate(card);
+  const baseMinAmount = Math.round(rawPeriodDue * (minPaymentRate / 100) * 100) / 100;
+  const currentMonthKey = getMonthKey(getTodayISO());
+  const isMinPaidThisMonth =
+    periodDueTotal <= 0 ||
+    card.minPaidMonth === currentMonthKey ||
+    (baseMinAmount > 0 && paid >= baseMinAmount - 0.01);
+  const minPaymentAmount = isMinPaidThisMonth
+    ? 0
+    : Math.max(0, Math.round((baseMinAmount - paid) * 100) / 100);
+
+  // Asgari ödendi ve kalan borç varsa bir sonraki döneme işleyecek tahmini akdi faiz
+  const cardInterestRate = Math.max(0, Number(card.interestRate) || 0);
+  const estimatedCarryInterest =
+    isMinPaidThisMonth && periodDueTotal > 0 && cardInterestRate > 0
+      ? Math.round(periodDueTotal * (cardInterestRate / 100) * 100) / 100
+      : 0;
 
   return {
     exps,
@@ -70,8 +105,12 @@ function computeCardStats(card) {
     availableLimit,
     usagePct: card.limit > 0 ? Math.min(100, Math.round((netUsedLimit / card.limit) * 100)) : 0,
     currentPeriodPrincipal,
-    currentPeriodInterest,
-    periodDueTotal
+    currentPeriodInterest: remainingPeriodInterest,
+    periodDueTotal,
+    minPaymentRate,
+    minPaymentAmount,
+    isMinPaidThisMonth,
+    estimatedCarryInterest
   };
 }
 
@@ -162,8 +201,8 @@ function renderCreditCards(container) {
                       <div class="font-bold text-lg mt-0.5">${escapeHTML(card.name)}</div>
                     </div>
                     <div class="text-right text-xs">
-                      <div class="opacity-80">Akdi Faiz: <strong>%${card.interestRate}</strong></div>
-                      <div class="opacity-80">Taksit Faiz: <strong>%${card.installmentInterestRate}</strong></div>
+                      <div class="opacity-80">Akdi Faiz: <strong>%${formatPercentTR(card.interestRate)}</strong></div>
+                      <div class="opacity-80">Taksit Faiz: <strong>%${formatPercentTR(card.installmentInterestRate)}</strong></div>
                     </div>
                   </div>
                   <div class="mt-4">
@@ -191,22 +230,37 @@ function renderCreditCards(container) {
                   <div class="p-2.5 rounded-xl kf-subtle">
                     <div class="kf-text-muted text-[11px]">Son Ödeme</div>
                     <div class="font-semibold mt-0.5">Her ayın ${card.dueDay}'i</div>
-                    <div class="text-[10px] ${daysToDue <= 3 && st.periodDueTotal > 0 ? 'kf-text-danger font-semibold' : 'kf-text-amber'}">Son ödemeye ${daysToDue} gün</div>
+                    <div class="text-[10px] ${daysToDue <= 3 && st.periodDueTotal > 0 && !st.isMinPaidThisMonth ? 'kf-text-danger font-semibold' : st.isMinPaidThisMonth && st.periodDueTotal > 0 ? 'kf-text-emerald font-semibold' : 'kf-text-amber'}">
+                      ${st.isMinPaidThisMonth && st.periodDueTotal > 0 ? '✓ Asgari ödendi' : `Son ödemeye ${daysToDue} gün`}
+                    </div>
                   </div>
                   <div class="p-2.5 rounded-xl kf-subtle col-span-2 sm:col-span-1">
                     <div class="kf-text-muted text-[11px]">Dönem Sonu Borç</div>
                     <div class="font-bold font-mono-num kf-text-danger mt-0.5">${fmtDisplay(st.periodDueTotal)}</div>
-                    <div class="text-[10px] kf-text-muted">Faiz: ${fmtDisplay(st.currentPeriodInterest)}</div>
+                    ${st.periodDueTotal > 0
+                      ? st.isMinPaidThisMonth
+                        ? `<div class="text-[10px] kf-text-emerald font-semibold mt-0.5">✓ Bu ay asgari ödendi</div>`
+                        : `<div class="text-[10px] kf-text-sec mt-0.5">Asgari (%${formatPercentTR(st.minPaymentRate)}): <strong class="font-mono-num">${fmtDisplay(st.minPaymentAmount)}</strong></div>`
+                      : '<div class="text-[10px] kf-text-emerald mt-0.5">Dönem borcu yok</div>'}
+                    ${st.currentPeriodInterest > 0
+                      ? `<div class="text-[10px] kf-text-muted">Taksit Faizi: ${fmtDisplay(st.currentPeriodInterest)}</div>`
+                      : st.estimatedCarryInterest > 0
+                      ? `<div class="text-[10px] kf-text-amber">Devir Faizi (%${formatPercentTR(card.interestRate)}): ~${fmtDisplay(st.estimatedCarryInterest)}</div>`
+                      : ''}
                   </div>
                 </div>
 
-                <!-- KART AKSİYONLARI -->
-                <div class="flex flex-wrap items-center gap-2" onclick="event.stopPropagation()">
-                  <button onclick="openCardExpenseModal('${card.id}')" class="px-3 py-1.5 rounded-xl kf-btn-primary text-xs font-semibold">+ Harcama / Taksit</button>
-                  <button onclick="openPayCardModal('${card.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-white" style="background-color: var(--accent-emerald);">Ekstreyi Öde</button>
-                  <button onclick="exportCreditCardDueToICS('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-btn-ghost" title="Son Ödeme Gününü Takvime (.ics) Aktar">Takvim</button>
-                  <button onclick="openCreditCardModal('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-btn-ghost ml-auto">Düzenle</button>
-                  <button onclick="deleteCreditCard('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-badge-danger">Sil</button>
+                <!-- KART AKSİYONLARI (MOBİLDE DENGELİ 2 SATIR, MASAÜSTÜNDE TEK SATIR) -->
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2" onclick="event.stopPropagation()">
+                  <div class="grid grid-cols-2 sm:flex sm:items-center gap-2">
+                    <button onclick="openCardExpenseModal('${card.id}')" class="px-3 py-2 sm:py-1.5 rounded-xl kf-btn-primary text-xs font-semibold text-center">+ Harcama</button>
+                    <button onclick="openPayCardModal('${card.id}')" class="px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold text-white text-center" style="background-color: var(--accent-emerald);">Ekstreyi Öde</button>
+                  </div>
+                  <div class="grid grid-cols-3 sm:flex sm:items-center gap-1.5">
+                    <button onclick="exportCreditCardDueToICS('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-btn-ghost text-center" title="Son Ödeme Gününü Takvime (.ics) Aktar">Takvim</button>
+                    <button onclick="openCreditCardModal('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-btn-ghost text-center">Düzenle</button>
+                    <button onclick="deleteCreditCard('${card.id}')" class="px-2.5 py-1.5 rounded-xl text-xs kf-badge-danger text-center">Sil</button>
+                  </div>
                 </div>
               </div>
             `;
@@ -250,7 +304,7 @@ function renderCreditCards(container) {
                             }
                           </div>
                           <div class="text-xs kf-text-muted mt-1">
-                            ${formatDateTR(exp.date)} • Anapara: ${fmtDisplay(c.principal)} ${c.totalInterest > 0 ? `• Faiz (%${c.rate}): +${fmtDisplay(c.totalInterest)}` : '• Faizsiz'}
+                            ${formatDateTR(exp.date)} • Anapara: ${fmtDisplay(c.principal)} ${c.totalInterest > 0 ? `• Faiz (%${formatPercentTR(c.rate)}): +${fmtDisplay(c.totalInterest)}` : '• Faizsiz'}
                           </div>
                         </div>
                         <div class="flex items-center justify-between sm:justify-end gap-3">
@@ -318,6 +372,7 @@ function setCardSubTab(tab) {
 function openCreditCardModal(editId = null) {
   const card = editId ? appState.data.creditCards.find((c) => c.id === editId) : null;
   const initialTheme = card?.theme || 'emerald';
+  const initialMinRate = card ? getCardMinPaymentRate(card) : getDefaultMinPaymentRate(30000);
   const root = document.getElementById('modal-root');
 
   root.innerHTML = `
@@ -378,10 +433,14 @@ function openCreditCardModal(editId = null) {
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
               <label class="block text-xs kf-text-sec mb-1">Limit (₺)</label>
-              <input id="cc-limit" type="text" required oninput="syncCardPreview()" value="${card ? card.limit : '30000'}" class="w-full px-2.5 py-2 text-sm font-mono-num kf-input" />
+              <input id="cc-limit" type="text" required oninput="syncCardPreview(true)" value="${card ? card.limit : '30000'}" class="w-full px-2.5 py-2 text-sm font-mono-num kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Asgari %</label>
+              <input id="cc-min-rate" type="text" required value="${initialMinRate}" data-manual="${card ? '1' : '0'}" oninput="this.dataset.manual='1'" class="w-full px-2.5 py-2 text-sm font-mono-num kf-input" title="100 bin ₺ altı %20, 100-200 bin ₺ %30, üstü %40" />
             </div>
             <div>
               <label class="block text-xs kf-text-sec mb-1">Akdi Faiz %</label>
@@ -427,12 +486,18 @@ function pickCardTheme(themeId) {
   });
 }
 
-function syncCardPreview() {
+function syncCardPreview(fromLimitInput = false) {
   const name = document.getElementById('cc-name')?.value.trim() || 'Yeni Kredi Kartım';
   const bank = document.getElementById('cc-bank')?.value.trim() || 'BANKA ADI';
   const lim = evaluateMathExpression(document.getElementById('cc-limit')?.value) || 0;
   const stmt = document.getElementById('cc-stmt')?.value || '15';
   const due = document.getElementById('cc-due')?.value || '25';
+  if (fromLimitInput) {
+    const minRateEl = document.getElementById('cc-min-rate');
+    if (minRateEl && minRateEl.dataset.manual !== '1') {
+      minRateEl.value = String(getDefaultMinPaymentRate(lim));
+    }
+  }
   document.getElementById('cc-prev-name').textContent = name;
   document.getElementById('cc-prev-bank').textContent = bank;
   document.getElementById('cc-prev-limit').textContent = fmtDisplay(lim);
@@ -446,6 +511,11 @@ function saveCreditCard(e, editId) {
   const bankName = document.getElementById('cc-bank').value.trim();
   const limit = evaluateMathExpression(document.getElementById('cc-limit').value) || 0;
   const theme = document.getElementById('cc-theme').value;
+  const parsedMinRate = parseFloat(String(document.getElementById('cc-min-rate')?.value || '').replace(',', '.'));
+  const minPaymentRate =
+    Number.isFinite(parsedMinRate) && parsedMinRate > 0 && parsedMinRate <= 100
+      ? parsedMinRate
+      : getDefaultMinPaymentRate(limit);
   const interestRate = parseFloat(document.getElementById('cc-int').value.replace(',', '.')) || 0;
   const installmentInterestRate = parseFloat(document.getElementById('cc-inst-int').value.replace(',', '.')) || 0;
   const statementDay = Math.min(31, Math.max(1, Number(document.getElementById('cc-stmt').value) || 15));
@@ -453,7 +523,7 @@ function saveCreditCard(e, editId) {
 
   if (editId) {
     const c = appState.data.creditCards.find((x) => x.id === editId);
-    if (c) Object.assign(c, { name, bankName, limit, theme, interestRate, installmentInterestRate, statementDay, dueDay });
+    if (c) Object.assign(c, { name, bankName, limit, theme, minPaymentRate, interestRate, installmentInterestRate, statementDay, dueDay });
     showToast('Kredi kartı güncellendi.');
   } else {
     const newId = uid();
@@ -463,6 +533,7 @@ function saveCreditCard(e, editId) {
       bankName,
       limit,
       theme,
+      minPaymentRate,
       interestRate,
       installmentInterestRate,
       statementDay,
@@ -478,12 +549,26 @@ function saveCreditCard(e, editId) {
 }
 
 function deleteCreditCard(id) {
+  const targetCard = appState.data.creditCards.find((c) => c.id === id);
+  if (!targetCard) return;
+  const relatedExpenses = appState.data.cardExpenses.filter((e) => e.cardId === id);
   showConfirmModal({
     title: 'Kredi Kartını Sil?',
     message: 'Bu kart ve karta ait harcama kayıtları silinecek.',
     confirmText: 'Sil',
     onConfirm: () => {
       pushUndoSnapshot();
+      if (typeof recordRecentlyDeleted === 'function') {
+        recordRecentlyDeleted({
+          entityType: 'card',
+          typeLabel: 'Kredi Kartı',
+          title: targetCard.name,
+          subtitle: `${targetCard.bankName || 'Kart'} • ${relatedExpenses.length} harcama kaydı`,
+          amountText: fmtDisplay(Number(targetCard.limit) || 0, true),
+          cardPayload: JSON.parse(JSON.stringify(targetCard)),
+          relatedExpenses: JSON.parse(JSON.stringify(relatedExpenses))
+        });
+      }
       appState.data.creditCards = appState.data.creditCards.filter((c) => c.id !== id);
       appState.data.cardExpenses = appState.data.cardExpenses.filter((e) => e.cardId !== id);
       persist();
@@ -494,7 +579,7 @@ function deleteCreditCard(id) {
 }
 
 // =============================================================================
-// KART HARCAMASI EKLEME MODALI
+// KART HARCAMASI EKLEME MODALI (VARSAYILAN TEK ÇEKİM + TAKSİT KUTUCUĞU)
 // =============================================================================
 function openCardExpenseModal(cardId) {
   const card = appState.data.creditCards.find((c) => c.id === cardId);
@@ -505,13 +590,13 @@ function openCardExpenseModal(cardId) {
     <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
       <div class="w-full max-w-md kf-card p-6 shadow-2xl">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="font-bold text-lg">${escapeHTML(card.name)} — Harcama / Taksit</h3>
+          <h3 class="font-bold text-lg">${escapeHTML(card.name)} — Harcama Ekle</h3>
           <button onclick="closeModal()" class="p-1.5 kf-text-muted">✕</button>
         </div>
         <form onsubmit="saveCardExpense(event, '${card.id}')" class="space-y-3.5">
           <div>
             <label class="block text-xs kf-text-sec mb-1">Açıklama</label>
-            <input id="ce-title" type="text" required placeholder="Örn: Kulaklık, Market..." class="w-full px-3.5 py-2 text-sm kf-input" />
+            <input id="ce-title" type="text" required placeholder="Örn: Market, Kahve, Kulaklık..." class="w-full px-3.5 py-2 text-sm kf-input" />
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
@@ -523,25 +608,36 @@ function openCardExpenseModal(cardId) {
               <input id="ce-date" type="date" required value="${getTodayISO()}" class="w-full px-3 py-2 text-sm kf-input" />
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-2.5">
-            <div>
-              <label class="block text-xs kf-text-sec mb-1">Kategori</label>
-              <select id="ce-cat" class="w-full px-2.5 py-2 text-xs kf-input">${getCategories('expense').map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('')}</select>
-            </div>
-            <div>
-              <label class="block text-xs kf-text-sec mb-1">Taksit</label>
-              <select id="ce-inst" onchange="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs kf-input">
-                ${[1, 2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}">${n === 1 ? 'Tek Çekim' : n + ' Taksit'}</option>`).join('')}
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs kf-text-sec mb-1">Aylık Faiz (%)</label>
-              <input id="ce-rate" type="text" value="0" oninput="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs font-mono-num kf-input" />
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">Kategori</label>
+            <select id="ce-cat" class="w-full px-3 py-2 text-sm kf-input">${getCategories('expense').map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('')}</select>
+          </div>
+
+          <div class="p-3 rounded-xl kf-subtle space-y-3">
+            <label class="flex items-center gap-2.5 cursor-pointer select-none">
+              <input id="ce-is-inst" type="checkbox" onchange="toggleCardExpInstallment(this.checked)" class="w-4 h-4 rounded" />
+              <div class="text-xs">
+                <div class="font-semibold">Taksitli harcama</div>
+                <div class="text-[11px] kf-text-muted">İşaretli değilse tek çekim (faizsiz) olarak işlenir</div>
+              </div>
+            </label>
+
+            <div id="ce-inst-fields" class="hidden pt-2.5 border-t kf-divider grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] kf-text-sec mb-1">Taksit Sayısı</label>
+                <select id="ce-inst" onchange="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs kf-input">
+                  ${[2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}">${n} Taksit</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] kf-text-sec mb-1">Aylık Faiz (%)</label>
+                <input id="ce-rate" type="text" value="0" oninput="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs font-mono-num kf-input" />
+              </div>
             </div>
           </div>
-          <div id="ce-preview" class="p-3 rounded-xl kf-subtle text-xs space-y-1">
-            <div class="kf-text-muted">Tutar girdiğinde faizli toplam ve aylık taksit burada görünür.</div>
-          </div>
+
+          <div id="ce-preview" class="hidden p-3 rounded-xl kf-subtle text-xs space-y-1"></div>
+
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
             <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Karta İşle</button>
@@ -550,18 +646,32 @@ function openCardExpenseModal(cardId) {
       </div>
     </div>
   `;
+  setTimeout(() => document.getElementById('ce-title')?.focus(), 30);
+}
+
+function toggleCardExpInstallment(checked) {
+  document.getElementById('ce-inst-fields')?.classList.toggle('hidden', !checked);
+  const box = document.getElementById('ce-preview');
+  if (box) box.classList.toggle('hidden', !checked);
+  if (checked) previewCardExpCalc();
 }
 
 function previewCardExpCalc() {
-  const p = evaluateMathExpression(document.getElementById('ce-amount')?.value) || 0;
-  const inst = Number(document.getElementById('ce-inst')?.value) || 1;
-  const rate = parseFloat(String(document.getElementById('ce-rate')?.value || '0').replace(',', '.')) || 0;
+  const isInst = Boolean(document.getElementById('ce-is-inst')?.checked);
   const box = document.getElementById('ce-preview');
   if (!box) return;
+  if (!isInst) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const p = evaluateMathExpression(document.getElementById('ce-amount')?.value) || 0;
+  const inst = Number(document.getElementById('ce-inst')?.value) || 2;
+  const rate = parseFloat(String(document.getElementById('ce-rate')?.value || '0').replace(',', '.')) || 0;
   const c = computeCardExpenseTotals({ principal: p, installments: inst, paidInstallments: 0, interestRate: rate });
   box.innerHTML = `
     <div class="flex justify-between"><span>Anapara:</span><strong class="font-mono-num">${fmtDisplay(c.principal)}</strong></div>
-    <div class="flex justify-between"><span>Toplam Faiz (%${c.rate}):</span><strong class="font-mono-num kf-text-amber">+${fmtDisplay(c.totalInterest)}</strong></div>
+    <div class="flex justify-between"><span>Toplam Faiz (%${formatPercentTR(c.rate)}):</span><strong class="font-mono-num kf-text-amber">+${fmtDisplay(c.totalInterest)}</strong></div>
     <div class="flex justify-between border-t kf-divider pt-1 mt-1"><span>Faizli Genel Toplam:</span><strong class="font-mono-num kf-text-danger">${fmtDisplay(c.totalWithInterest)}</strong></div>
     <div class="flex justify-between"><span>Aylık Taksit (${c.inst} ay):</span><strong class="font-mono-num kf-text-accent">${fmtDisplay(c.monthlyTotal)} / ay</strong></div>
   `;
@@ -573,8 +683,9 @@ function saveCardExpense(e, cardId) {
   const principal = evaluateMathExpression(document.getElementById('ce-amount').value);
   const date = document.getElementById('ce-date').value || getTodayISO();
   const category = document.getElementById('ce-cat').value;
-  const installments = Number(document.getElementById('ce-inst').value) || 1;
-  const interestRate = parseFloat(document.getElementById('ce-rate').value.replace(',', '.')) || 0;
+  const isInst = Boolean(document.getElementById('ce-is-inst')?.checked);
+  const installments = isInst ? (Number(document.getElementById('ce-inst')?.value) || 2) : 1;
+  const interestRate = isInst ? (parseFloat(String(document.getElementById('ce-rate')?.value || '0').replace(',', '.')) || 0) : 0;
   if (!title || !principal || principal <= 0) return;
 
   appState.data.cardExpenses.unshift({
@@ -597,7 +708,21 @@ function saveCardExpense(e, cardId) {
 }
 
 function deleteCardExpense(id) {
+  const exp = appState.data.cardExpenses.find((e) => e.id === id);
+  if (!exp) return;
   pushUndoSnapshot();
+  if (typeof recordRecentlyDeleted === 'function') {
+    const calc = computeCardExpenseTotals(exp);
+    const card = appState.data.creditCards.find((c) => c.id === exp.cardId);
+    recordRecentlyDeleted({
+      entityType: 'card_expense',
+      typeLabel: 'Kart Harcaması',
+      title: exp.title,
+      subtitle: `${card?.name || 'Kredi Kartı'} • ${formatDateTR(exp.date)}`,
+      amountText: fmtDisplay(calc.totalWithInterest, true),
+      payload: JSON.parse(JSON.stringify(exp))
+    });
+  }
   appState.data.cardExpenses = appState.data.cardExpenses.filter((e) => e.id !== id);
   persist();
   renderApp();
@@ -608,6 +733,8 @@ function deleteCardExpense(id) {
 // EKSTRE ÖDEME & DÖNEM KAPATMA / TAKSİT İLERLETME (v1.1)
 // =============================================================================
 // EKSTRE ÖDEME, DÖNEM KAPATMA & TÜM BORCU TEK SEFERDE KAPATMA (v1.1)
+// =============================================================================
+// EKSTRE ÖDEME, ASGARİ ÖDEME, DÖNEM KAPATMA & TÜM BORCU KAPATMA
 // =============================================================================
 function openPayCardModal(cardId) {
   const card = appState.data.creditCards.find((c) => c.id === cardId);
@@ -634,24 +761,41 @@ function openPayCardModal(cardId) {
             Bu kartta şu an ödenecek açık borç görünmüyor.
           </div>
         ` : `
-          <!-- HIZLI TUTAR SEÇİCİLER (DÖNEM BORCU / TÜM BORÇ) -->
-          <div class="grid grid-cols-2 gap-2 mb-4">
+          <!-- HIZLI TUTAR SEÇİCİLER (ASGARİ / DÖNEM BORCU / TÜM BORÇ) -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+            ${!st.isMinPaidThisMonth && st.minPaymentAmount > 0 ? `
+              <button
+                type="button"
+                data-pay-preset="min"
+                onclick="selectPayCardPreset('${card.id}', 'min')"
+                class="p-2.5 rounded-xl kf-subtle text-left hover:opacity-90 transition-all"
+              >
+                <div class="text-[11px] kf-text-muted">Asgari (%${formatPercentTR(st.minPaymentRate)})</div>
+                <div class="font-mono-num font-bold text-xs sm:text-sm kf-text-accent mt-0.5">${fmtDisplay(st.minPaymentAmount)}</div>
+              </button>
+            ` : `
+              <div class="p-2.5 rounded-xl kf-subtle text-left opacity-75">
+                <div class="text-[11px] kf-text-muted">Asgari Durumu</div>
+                <div class="font-bold text-xs kf-text-emerald mt-0.5">✓ Ödendi</div>
+              </div>
+            `}
             <button
               type="button"
+              data-pay-preset="period"
               onclick="selectPayCardPreset('${card.id}', 'period')"
-              class="p-3 rounded-xl kf-subtle text-left hover:opacity-90 transition-opacity"
+              class="p-2.5 rounded-xl kf-subtle text-left hover:opacity-90 transition-all"
             >
-              <div class="text-[11px] kf-text-muted">Bu Dönem Borcu</div>
-              <div class="font-mono-num font-bold text-sm kf-text-amber mt-0.5">${fmtDisplay(st.periodDueTotal)}</div>
+              <div class="text-[11px] kf-text-muted">${st.isMinPaidThisMonth ? 'Kalan Dönem' : 'Dönem Borcu'}</div>
+              <div class="font-mono-num font-bold text-xs sm:text-sm kf-text-amber mt-0.5">${fmtDisplay(st.periodDueTotal)}</div>
             </button>
             <button
               type="button"
+              data-pay-preset="full"
               onclick="selectPayCardPreset('${card.id}', 'full')"
-              class="p-3 rounded-xl kf-subtle text-left hover:opacity-90 transition-opacity"
-              style="border-color: var(--accent-emerald);"
+              class="p-2.5 rounded-xl kf-subtle text-left hover:opacity-90 transition-all"
             >
-              <div class="text-[11px] kf-text-muted">Tüm Borç (Taksitler Dahil)</div>
-              <div class="font-mono-num font-bold text-sm kf-text-emerald mt-0.5">${fmtDisplay(st.usedLimit)}</div>
+              <div class="text-[11px] kf-text-muted">Tüm Borç</div>
+              <div class="font-mono-num font-bold text-xs sm:text-sm kf-text-emerald mt-0.5">${fmtDisplay(st.usedLimit)}</div>
             </button>
           </div>
         `}
@@ -683,15 +827,25 @@ function openPayCardModal(cardId) {
           <!-- ÖDEME TÜRÜ SEÇİMİ -->
           <div class="space-y-2">
             <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
-              <input type="radio" name="pc-mode" value="period" ${defaultMode === 'period' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <input type="radio" name="pc-mode" value="period" ${defaultMode === 'period' ? 'checked' : ''} onchange="onPayCardModeChange('${card.id}', 'period')" class="mt-0.5 shrink-0" />
               <div class="text-xs">
                 <div class="font-semibold">Dönemi Kapat & Taksitleri 1 Ay İlerlet</div>
-                <div class="kf-text-muted mt-0.5">Tek çekimler kapanır, aktif taksitler 1 ay ilerler (örn. 1/4 → 2/4). Fazla ödenen tutar kalan borçtan düşer.</div>
+                <div class="kf-text-muted mt-0.5">Tek çekimler kapanır, aktif taksitler 1 ay ilerler (örn. 1/4 → 2/4).</div>
               </div>
             </label>
 
+            ${!st.isMinPaidThisMonth && st.minPaymentAmount > 0 ? `
+              <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
+                <input type="radio" name="pc-mode" value="min" onchange="onPayCardModeChange('${card.id}', 'min')" class="mt-0.5 shrink-0" />
+                <div class="text-xs">
+                  <div class="font-semibold kf-text-accent">Asgari Ödeme Yap (%${formatPercentTR(st.minPaymentRate)} — ${fmtDisplay(st.minPaymentAmount)})</div>
+                  <div class="kf-text-muted mt-0.5">Bu ayın asgari borcunu kapatır; kalan borç açık kalır ve ödediğin kadar limit açılır.</div>
+                </div>
+              </label>
+            ` : ''}
+
             <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
-              <input type="radio" name="pc-mode" value="full" ${defaultMode === 'full' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <input type="radio" name="pc-mode" value="full" ${defaultMode === 'full' ? 'checked' : ''} onchange="onPayCardModeChange('${card.id}', 'full')" class="mt-0.5 shrink-0" />
               <div class="text-xs">
                 <div class="font-semibold kf-text-emerald">Tüm Borcu Kapat (Gelecek Taksitler Dahil)</div>
                 <div class="kf-text-muted mt-0.5">Karttaki tüm açık harcama ve taksitler tamamen kapanır, kart borcu 0 ₺ olur.</div>
@@ -699,10 +853,10 @@ function openPayCardModal(cardId) {
             </label>
 
             <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
-              <input type="radio" name="pc-mode" value="partial" ${defaultMode === 'partial' ? 'checked' : ''} class="mt-0.5 shrink-0" />
+              <input type="radio" name="pc-mode" value="partial" ${defaultMode === 'partial' ? 'checked' : ''} onchange="onPayCardModeChange('${card.id}', 'partial')" class="mt-0.5 shrink-0" />
               <div class="text-xs">
-                <div class="font-semibold">Kısmi Ödeme (Dönemi Kapatma)</div>
-                <div class="kf-text-muted mt-0.5">Taksitleri ilerletmeden sadece ödediğin tutar kadar borcu azaltır ve limiti açar.</div>
+                <div class="font-semibold">Diğer / Kısmi Ödeme (Dönemi Kapatma)</div>
+                <div class="kf-text-muted mt-0.5">Taksitleri ilerletmeden sadece girdiğin tutar kadar borcu azaltır.</div>
               </div>
             </label>
           </div>
@@ -715,19 +869,45 @@ function openPayCardModal(cardId) {
       </div>
     </div>
   `;
+
+  syncPayCardPresetHighlight(defaultMode);
 }
 
-// Hızlı tutar kartlarına basıldığında tutarı ve ilgili ödeme modunu otomatik seçer
-function selectPayCardPreset(cardId, mode) {
+function syncPayCardPresetHighlight(activeMode) {
+  document.querySelectorAll('[data-pay-preset]').forEach((btn) => {
+    const active = btn.dataset.payPreset === activeMode;
+    btn.style.borderColor = active ? 'var(--accent-primary)' : 'var(--border-color)';
+    btn.style.boxShadow = active ? '0 0 0 2px var(--accent-soft)' : 'none';
+  });
+}
+
+// Alttaki radyo butonları değiştiğinde tutarı ve üstteki kutu vurgusunu otomatik senkronize eder
+function onPayCardModeChange(cardId, mode) {
   const card = appState.data.creditCards.find((c) => c.id === cardId);
   if (!card) return;
   const st = computeCardStats(card);
   const amountEl = document.getElementById('pc-amount');
-  const radio = document.querySelector(`input[name="pc-mode"][value="${mode}"]`);
+
   if (amountEl) {
-    amountEl.value = (mode === 'full' ? st.usedLimit : st.periodDueTotal).toFixed(2);
+    if (mode === 'min') {
+      amountEl.value = st.minPaymentAmount.toFixed(2);
+    } else if (mode === 'period') {
+      amountEl.value = st.periodDueTotal.toFixed(2);
+    } else if (mode === 'full') {
+      amountEl.value = st.usedLimit.toFixed(2);
+    } else if (mode === 'partial') {
+      amountEl.focus();
+      amountEl.select();
+    }
   }
+  syncPayCardPresetHighlight(mode);
+}
+
+// Hızlı tutar kartlarına basıldığında tutarı ve ilgili ödeme modunu otomatik seçer
+function selectPayCardPreset(cardId, mode) {
+  const radio = document.querySelector(`input[name="pc-mode"][value="${mode}"]`);
   if (radio) radio.checked = true;
+  onPayCardModeChange(cardId, mode);
 }
 
 // Kullanıcı tutarı elle toplam borç kadar (veya fazlası) yazarsa otomatik "Tüm Borcu Kapat" seçeneğini işaretler
@@ -739,6 +919,7 @@ function onPayCardAmountInput(cardId) {
   if (st.usedLimit > 0 && entered >= st.usedLimit - 0.01) {
     const fullRadio = document.querySelector('input[name="pc-mode"][value="full"]');
     if (fullRadio) fullRadio.checked = true;
+    syncPayCardPresetHighlight('full');
   }
 }
 
@@ -763,24 +944,32 @@ function confirmPayCard(e, cardId) {
 
   pushUndoSnapshot();
 
+  const isPartialLike = mode === 'partial' || mode === 'min';
   const paymentTx = {
     id: uid(),
     kind: 'expense',
     status: 'realized',
-    title: mode === 'full' ? `${card.name} — Tüm Borç Kapatma` : `${card.name} Ekstre Ödemesi`,
+    title:
+      mode === 'full'
+        ? `${card.name} — Tüm Borç Kapatma`
+        : mode === 'min'
+        ? `${card.name} Asgari Ödeme`
+        : `${card.name} Ekstre Ödemesi`,
     amount,
     currency: 'TRY',
     rateToTRY: 1,
     date: getTodayISO(),
     category: 'Kart Ödemesi',
     bankAccountId: bankId,
-    cardPaymentCardId: mode === 'partial' ? card.id : null,
-    tags: ['kredi-kartı'],
+    cardPaymentCardId: isPartialLike ? card.id : null,
+    tags: mode === 'min' ? ['kredi-kartı', 'asgari-ödeme'] : ['kredi-kartı'],
     note:
       mode === 'full'
         ? 'Kartın tüm borcu ve gelecek taksitleri tek seferde kapatıldı'
         : mode === 'period'
         ? 'Dönem kapatıldı ve taksitler 1 ay ilerletildi'
+        : mode === 'min'
+        ? `Asgari ödeme (%${formatPercentTR(st.minPaymentRate)}) yapıldı`
         : 'Kısmi ekstre ödemesi'
   };
 
@@ -794,6 +983,7 @@ function confirmPayCard(e, cardId) {
       exp.paidInstallments = Math.max(1, Number(exp.installments) || 1);
     });
     card.paidAmount = 0;
+    card.minPaidMonth = null;
   } else if (mode === 'period') {
     // Açık harcamaların taksitini 1 ay ilerlet; dönem borcundan fazla ödenen tutar varsa kalan borç için koru
     const surplus = Math.max(0, Math.round((amount - st.periodDueTotal) * 100) / 100);
@@ -806,8 +996,9 @@ function confirmPayCard(e, cardId) {
       }
     });
     card.paidAmount = surplus;
+    card.minPaidMonth = null;
   } else {
-    // Kısmi ödeme: toplam ödenen tutar tüm borca ulaşırsa harcamaları otomatik kapat
+    // Asgari veya kısmi ödeme: toplam ödenen tutar tüm borca ulaşırsa harcamaları otomatik kapat
     const newPaid = Math.round(((Number(card.paidAmount) || 0) + amount) * 100) / 100;
     if (st.rawUsedLimit > 0 && newPaid >= st.rawUsedLimit - 0.01) {
       appState.data.cardExpenses.forEach((exp) => {
@@ -815,8 +1006,12 @@ function confirmPayCard(e, cardId) {
         exp.paidInstallments = Math.max(1, Number(exp.installments) || 1);
       });
       card.paidAmount = 0;
+      card.minPaidMonth = null;
     } else {
       card.paidAmount = newPaid;
+      if (mode === 'min' || (st.minPaymentAmount > 0 && amount >= st.minPaymentAmount - 0.01)) {
+        card.minPaidMonth = getMonthKey(getTodayISO());
+      }
     }
   }
 
@@ -828,6 +1023,8 @@ function confirmPayCard(e, cardId) {
       ? `${fmtDisplay(amount)} ödendi, kartın tüm borcu ve taksitleri kapatıldı!`
       : mode === 'period'
       ? `${fmtDisplay(amount)} ödendi, dönem kapatıldı ve taksitler ilerletildi!`
+      : mode === 'min'
+      ? `${fmtDisplay(amount)} asgari ödeme kaydedildi.`
       : `${fmtDisplay(amount)} kısmi ödeme kaydedildi.`,
     'success',
     { allowUndo: true }

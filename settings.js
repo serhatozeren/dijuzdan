@@ -1,11 +1,88 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Ayarlar Ekranı Modülü (settings.js)
+// DiJüzdan v1.6 — Ayarlar Ekranı Modülü (settings.js)
 // Görünüm temaları, döviz kurları, özel kategoriler, bütçe limitleri ve yedekleme
 // =============================================================================
+
+function setSettingsSection(sectionId) {
+  appState.settingsSection = sectionId;
+  renderApp();
+}
+
+function formatDeletedRelativeTime(isoStr) {
+  if (!isoStr) return '';
+  const ts = new Date(isoStr).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec} sn önce`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} dk önce`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} sa önce`;
+  return formatDateTR(toISODate(new Date(ts)));
+}
+
+function buildRecentlyDeletedSectionHTML() {
+  const deletedList = (appState.data.recentlyDeleted || []).slice(0, 10);
+
+  return `
+    <div class="kf-card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="font-semibold text-base">Son Silinenler (Son 10)</h3>
+          <p class="text-xs kf-text-muted mt-0.5">
+            5,5 saniyelik Geri Al süresi kaçsa bile son 10 silinen kaydı buradan tek tıkla geri getirebilirsin.
+          </p>
+        </div>
+        ${deletedList.length > 0 ? `
+          <button
+            type="button"
+            onclick="clearRecentlyDeletedHistory()"
+            class="px-3 py-1.5 rounded-xl kf-badge-danger text-xs font-semibold"
+          >Listeyi Temizle</button>
+        ` : ''}
+      </div>
+
+      ${deletedList.length === 0 ? `
+        <div class="p-6 rounded-xl kf-subtle text-center text-xs kf-text-muted">
+          Henüz silinmiş kayıt bulunmuyor.
+        </div>
+      ` : `
+        <div class="divide-y kf-divider rounded-xl border kf-divider overflow-hidden">
+          ${deletedList.map((item) => {
+            const amountText = item.amountText || (item.amount != null ? formatMoney(item.amount, item.currency || 'TRY', true) : '');
+            const relTime = formatDeletedRelativeTime(item.deletedAt);
+            return `
+              <div class="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style="background-color: var(--bg-card);">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="font-semibold text-sm truncate">${escapeHTML(item.title || 'Kayıt')}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-md kf-badge-accent font-semibold">${escapeHTML(item.typeLabel || 'Kayıt')}</span>
+                    ${relTime ? `<span class="text-[11px] kf-text-muted">${escapeHTML(relTime)}</span>` : ''}
+                  </div>
+                  ${item.subtitle ? `<div class="text-xs kf-text-muted mt-0.5 truncate">${escapeHTML(item.subtitle)}</div>` : ''}
+                </div>
+                <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  ${amountText ? `<span class="font-mono-num font-bold text-xs sm:text-sm kf-text-sec">${escapeHTML(amountText)}</span>` : ''}
+                  <button
+                    type="button"
+                    onclick="restoreRecentlyDeletedItem('${escapeHTML(item.deletedId)}')"
+                    class="px-3 py-1.5 rounded-xl kf-btn-primary text-xs font-semibold shrink-0"
+                  >Geri Yükle</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
 
 function renderSettings(container) {
   const { settings, categoryLimits } = appState.data;
   const currencies = getCurrencies();
+  const section = appState.settingsSection || 'general';
+  const deletedCount = Math.min(10, (appState.data.recentlyDeleted || []).length);
   const catTab = appState.settingsCatTab || 'expense';
   const allCatsForTab = getCategories(catTab);
   const customCatsForTab = (appState.data.customCategories || []).filter((c) => c.kind === catTab);
@@ -18,6 +95,26 @@ function renderSettings(container) {
 
   container.innerHTML = `
     <div class="space-y-6 max-w-4xl">
+      <!-- AYARLAR İÇ SEKMELERİ -->
+      <div class="kf-card p-2 flex items-center gap-1.5 overflow-x-auto text-xs font-semibold">
+        <button
+          type="button"
+          onclick="setSettingsSection('general')"
+          class="px-3.5 py-2 rounded-xl whitespace-nowrap transition-all"
+          style="${section === 'general' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}"
+        >Genel & Yedek</button>
+        <button
+          type="button"
+          onclick="setSettingsSection('deleted')"
+          class="px-3.5 py-2 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5"
+          style="${section === 'deleted' ? 'background: var(--accent-primary); color: #fff;' : 'color: var(--text-secondary);'}"
+        >
+          <span>Son Silinenler</span>
+          ${deletedCount > 0 ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono-num" style="${section === 'deleted' ? 'background: rgba(255,255,255,0.22); color: #fff;' : 'background: var(--bg-subtle); color: var(--text-primary);'}">${deletedCount}</span>` : ''}
+        </button>
+      </div>
+
+      ${section === 'deleted' ? buildRecentlyDeletedSectionHTML() : `
       <!-- SADECE MOBİLDE GÖRÜNEN ANA EKRANA EKLE KARTI -->
       ${!isStandalonePWA() ? `
         <div class="md:hidden kf-card p-5 flex items-center justify-between gap-3">
@@ -63,6 +160,10 @@ function renderSettings(container) {
           <label class="flex items-center gap-2.5 text-sm cursor-pointer">
             <input type="checkbox" ${settings.showNetWorthTimeline !== false ? 'checked' : ''} onchange="toggleNetWorthTimelineModule(this.checked)" class="w-4 h-4 rounded" />
             <span>Durum Sekmesinde <strong>Net Varlık Zaman Çizelgesini Göster</strong></span>
+          </label>
+          <label class="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" ${settings.showLoans !== false ? 'checked' : ''} onchange="toggleLoansModule(this.checked)" class="w-4 h-4 rounded" />
+            <span>Gidecek Sekmesinde <strong>Kredilerim Panelini Göster</strong></span>
           </label>
           <label class="flex items-center gap-2.5 text-sm cursor-pointer">
             <input type="checkbox" ${settings.privacyMode ? 'checked' : ''} onchange="togglePrivacyMode()" class="w-4 h-4 rounded" />
@@ -238,6 +339,7 @@ function renderSettings(container) {
           <button onclick="reloadSampleData()" class="px-4 py-2.5 rounded-xl kf-btn-ghost text-xs font-semibold">Örnek Verileri Geri Yükle</button>
         </div>
       </div>
+      `}
     </div>
   `;
 }

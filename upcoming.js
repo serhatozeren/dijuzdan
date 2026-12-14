@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
+// DiJüzdan v1.6 — Gelecek & Gidecek Ekranları Modülü (upcoming.js)
 // Beklenen gelirler, kısmi tahsilat, planlı/sabit ödemeler ve geçen ay aktarımı
 // =============================================================================
 
@@ -45,12 +45,14 @@ function renderUpcomingIncome(container, metrics) {
                     </div>
                     <div class="text-xs kf-text-muted mt-1">Beklenen: ${formatDateTR(tx.date)} • ${escapeHTML(tx.category)}</div>
                   </div>
-                  <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
+                  <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
                     <div class="font-mono-num font-bold text-sm kf-text-emerald">+${formatMoney(tx.amount, tx.currency)}</div>
-                    <button onclick="openPartialCollectModal('${tx.id}')" class="px-2.5 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold">Kısmi Tahsilat</button>
-                    <button onclick="collectIncome('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-emerald);">✓ Tahsil Edildi</button>
-                    <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
-                    <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button onclick="openPartialCollectModal('${tx.id}')" class="px-2.5 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold">Kısmi Tahsilat</button>
+                      <button onclick="collectIncome('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-emerald);">✓ Tahsil Edildi</button>
+                      <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                      <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                    </div>
                   </div>
                 </div>
               `;
@@ -189,6 +191,10 @@ function renderUpcomingExpense(container, metrics) {
   const sabitler = pending.filter((t) => t.expenseSubtype === 'sabit');
   const tekSeferlik = pending.filter((t) => t.expenseSubtype !== 'sabit');
   const subsPanelHTML = typeof buildSubscriptionsPanelHTML === 'function' ? buildSubscriptionsPanelHTML() : '';
+  const loansPanelHTML = typeof buildLoansPanelHTML === 'function' ? buildLoansPanelHTML() : '';
+  const includedNotes = [];
+  if (metrics.currentMonthSubsTRY > 0) includedNotes.push(`abonelikler (${fmtDisplay(metrics.currentMonthSubsTRY)})`);
+  if (metrics.currentMonthLoansTRY > 0) includedNotes.push(`kredi taksitleri (${fmtDisplay(metrics.currentMonthLoansTRY)})`);
 
   const section = (title, list, emptyMsg) => {
     const total = list.reduce((s, t) => s + getAmountTRY(t), 0);
@@ -206,12 +212,14 @@ function renderUpcomingExpense(container, metrics) {
                   <div class="font-medium text-sm">${escapeHTML(tx.title)}</div>
                   <div class="text-xs kf-text-muted mt-1">Vade: ${formatDateTR(tx.date)} • ${escapeHTML(tx.category)}</div>
                 </div>
-                <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
                   <div class="font-mono-num font-bold text-sm kf-text-danger">-${formatMoney(tx.amount, tx.currency)}</div>
-                  <button onclick="exportUpcomingExpenseToICS('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Takvime (.ics) Aktar">Takvim</button>
-                  <button onclick="payExpense('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-danger);">✓ Ödendi</button>
-                  <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
-                  <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button onclick="exportUpcomingExpenseToICS('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost" title="Takvime (.ics) Aktar">Takvim</button>
+                    <button onclick="payExpense('${tx.id}')" class="px-3 py-1.5 rounded-xl text-white text-xs font-medium" style="background-color: var(--accent-danger);">✓ Ödendi</button>
+                    <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                    <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                  </div>
                 </div>
               </div>
             `).join('')}
@@ -227,7 +235,7 @@ function renderUpcomingExpense(container, metrics) {
         <div class="kf-card px-5 py-3.5">
           <div class="text-xs kf-text-muted">Bu Ay Ödenecekler</div>
           <div class="text-xl font-bold font-mono-num kf-text-danger">-${fmtDisplay(metrics.currentMonthGidecekTRY)}</div>
-          ${metrics.currentMonthSubsTRY > 0 ? `<div class="text-[11px] kf-text-muted mt-0.5">Kalan abonelikler (${fmtDisplay(metrics.currentMonthSubsTRY)}) dahil</div>` : ''}
+          ${includedNotes.length > 0 ? `<div class="text-[11px] kf-text-muted mt-0.5">Kalan ${includedNotes.join(' ve ')} dahil</div>` : ''}
         </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="cloneLastMonthFixed()" class="px-4 py-2.5 rounded-xl kf-btn-ghost text-xs font-semibold">Geçen Ayın Sabitlerini Bu Aya Aktar</button>
@@ -235,6 +243,7 @@ function renderUpcomingExpense(container, metrics) {
         </div>
       </div>
 
+      ${loansPanelHTML}
       ${subsPanelHTML}
 
       ${section('Tekrarlayan Sabitler (Fatura, Abonelik, Kira)', sabitler, 'Bu ay için bekleyen sabit gider yok. Yukarıdaki butonla geçen ayın sabitlerini aktarabilirsin.')}

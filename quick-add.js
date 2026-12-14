@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
+// DiJüzdan v1.6 — Hızlı Ekle / Düzenle Modalı Modülü (quick-add.js)
 // Hızlı şablonlar, virman/transfer, ortak harcama bölüşümü ve işlem kayıtları
 // =============================================================================
 
@@ -100,12 +100,13 @@ function applyQuickTemplate(templateId) {
 
   previewMathInput();
   updateSplitPreview();
+  updateEftFeePreview(true);
   showToast(`"${tpl.title}" şablonu dolduruldu.`, 'info');
 }
 
 function saveCurrentAsTemplate() {
   const kind = document.getElementById('qa-kind')?.value || 'expense';
-  if (kind === 'transfer' || kind === 'card_expense') {
+  if (kind === 'transfer' || kind === 'card_expense' || kind === 'eft_fast') {
     showToast('Şablonlar gelir, gider, gelecek ve gidecek işlemleri için kaydedilebilir.', 'warning');
     return;
   }
@@ -165,8 +166,6 @@ function deleteQuickTemplate(templateId) {
 
 // =============================================================================
 // FİŞ / HARCAMA HIZLI TARAMA (OCR — v2.0)
-// Kamera veya galeriden seçilen fiş/ekran görüntüsünden mağaza adı, tarih ve
-// tutarı okuyup Hızlı Ekle formundaki alanlara otomatik doldurur.
 // =============================================================================
 function setReceiptScanStatus(message, tone = 'info') {
   const statusEl = document.getElementById('qa-ocr-status');
@@ -188,7 +187,6 @@ function parseReceiptText(rawText) {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  // 1. Mağaza / Başlık tahmini: ilk anlamlı, çok kısa veya tamamen sayı/sembol olmayan satır
   let title = '';
   const skipWords = /^(fatura|e-arsiv|e-arşiv|e-fatura|fis|fiş|tarih|saat|kdv|toplam|genel toplam|nakit|kredi|pos|mersis|vkn|tckn|tel|adres)\b/i;
   for (const line of lines.slice(0, 8)) {
@@ -200,7 +198,6 @@ function parseReceiptText(rawText) {
     break;
   }
 
-  // 2. Tarih tahmini: DD.MM.YYYY, DD/MM/YYYY veya YYYY-MM-DD
   let dateISO = '';
   const trDateMatch = String(rawText || '').match(/\b([0-3]?\d)[./-]([01]?\d)[./-](20\d{2})\b/);
   const isoDateMatch = String(rawText || '').match(/\b(20\d{2})-([01]?\d)-([0-3]?\d)\b/);
@@ -216,7 +213,6 @@ function parseReceiptText(rawText) {
     dateISO = `${yyyy}-${mm}-${dd}`;
   }
 
-  // 3. Tutar tahmini: "TOPLAM" geçen satırlardaki en mantıklı tutar; yoksa metindeki en büyük tutar
   const parseTurkishNum = (str) => {
     let s = String(str || '').replace(/[^\d.,]/g, '').trim();
     if (!s) return NaN;
@@ -273,7 +269,6 @@ function parseReceiptText(rawText) {
     if (maxVal > 0) totalAmount = maxVal;
   }
 
-  // Kategori tahmini
   let suggestedCategory = '';
   const combinedLower = `${title} ${rawText}`.toLowerCase();
   if (/(market|migros|bim|a101|sok|şok|carrefour|macro|manav|kasap|bakkal)/.test(combinedLower)) {
@@ -328,6 +323,7 @@ async function handleReceiptScanFile(event) {
         amountEl.value = String(parsed.totalAmount);
         previewMathInput();
         updateSplitPreview();
+        updateEftFeePreview(true);
         filledCount++;
       }
     }
@@ -376,17 +372,34 @@ async function handleReceiptScanFile(event) {
   }
 }
 
+function shouldShowBankSelectorForKind(kind, banks) {
+  if (!Array.isArray(banks) || banks.length === 0) return false;
+  if (kind === 'transfer' || kind === 'card_expense') return false;
+  if (kind === 'eft_fast') return true;
+  return Boolean(appState.data?.settings?.showBankAccounts);
+}
+
 function openQuickAddModal(editId = null, defaultKind = 'expense') {
   const tx = editId ? appState.data.transactions.find((t) => t.id === editId) : null;
   const isEdit = Boolean(tx);
-  const banks = appState.data.bankAccounts;
-  const cards = appState.data.creditCards;
-  const kind = tx ? tx.kind : defaultKind === 'transfer' && banks.length < 2 ? 'expense' : defaultKind;
+  const banks = appState.data.bankAccounts || [];
+  const cards = appState.data.creditCards || [];
+  const kind = tx
+    ? tx.isEftFast
+      ? 'eft_fast'
+      : tx.kind
+    : defaultKind === 'transfer' && banks.length < 2
+    ? 'expense'
+    : defaultKind;
   const cats = getCategories(kind.includes('income') ? 'income' : 'expense');
 
   const defaultFromBank = tx?.bankAccountId || banks[0]?.id || '';
   const defaultToBank = tx?.toBankAccountId || banks[1]?.id || banks[0]?.id || '';
   const canSplit = !isEdit && (kind === 'expense' || kind === 'card_expense');
+  const initialEftFeeEnabled = isEdit ? Number(tx.bankFeeTRY) > 0 : true;
+  const initialEftFee = isEdit ? Number(tx.bankFeeTRY) || 0 : 8.37;
+  const showBankSelector = shouldShowBankSelectorForKind(kind, banks);
+  const isEftFast = kind === 'eft_fast';
 
   const root = document.getElementById('modal-root');
   root.innerHTML = `
@@ -429,6 +442,7 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
               <option value="expense" ${kind === 'expense' ? 'selected' : ''}>Nakit / Banka Gideri</option>
               <option value="income" ${kind === 'income' ? 'selected' : ''}>Gelir</option>
               ${banks.length >= 2 ? `<option value="transfer" ${kind === 'transfer' ? 'selected' : ''}>Hesaplar Arası Transfer (Virman)</option>` : ''}
+              <option value="eft_fast" ${kind === 'eft_fast' ? 'selected' : ''}>EFT / FAST (3. Kişiye Gönderim)</option>
               ${!isEdit && cards.length > 0 ? '<option value="card_expense">Kredi Kartı Harcaması (Kasadan Düşmez)</option>' : ''}
               <option value="upcoming_income" ${kind === 'upcoming_income' ? 'selected' : ''}>Gelecek (Beklenen Gelir)</option>
               <option value="upcoming_expense" ${kind === 'upcoming_expense' ? 'selected' : ''}>Gidecek (Planlı / Sabit Ödeme)</option>
@@ -438,12 +452,12 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
           <div class="grid grid-cols-3 gap-2.5">
             <div class="col-span-2">
               <label class="block text-xs kf-text-sec mb-1">Tutar (örn: 140+65+30 veya 450/3)</label>
-              <input id="qa-amount" type="text" required value="${tx ? tx.amount : ''}" oninput="previewMathInput(); updateSplitPreview();" onblur="applyMathInput(); updateSplitPreview();" placeholder="0,00" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
+              <input id="qa-amount" type="text" required value="${tx ? tx.amount : ''}" oninput="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true);" onblur="applyMathInput(); updateSplitPreview(); updateEftFeePreview(true);" placeholder="0,00" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
               <div id="qa-math-preview" class="text-[11px] kf-text-accent font-mono-num mt-1 hidden"></div>
             </div>
             <div>
               <label class="block text-xs kf-text-sec mb-1">Birim</label>
-              <select id="qa-curr" onchange="previewMathInput(); updateSplitPreview();" class="w-full px-3 py-2.5 text-sm font-semibold kf-input">${buildCurrencyOptionsHTML(tx ? tx.currency : 'TRY')}</select>
+              <select id="qa-curr" onchange="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true);" class="w-full px-3 py-2.5 text-sm font-semibold kf-input">${buildCurrencyOptionsHTML(tx ? tx.currency : 'TRY')}</select>
             </div>
           </div>
 
@@ -454,21 +468,47 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
               <div>
                 <label class="block text-[11px] kf-text-sec mb-1">Gönderen Hesap (Çıkış)</label>
                 <select id="qa-from-bank" class="w-full px-2.5 py-2 text-xs kf-input">
-                  ${banks.map((b) => `<option value="${b.id}" ${defaultFromBank === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
+                  ${banks.map((b) => `<option value="${b.id}" ${defaultFromBank === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
                 </select>
               </div>
               <div>
                 <label class="block text-[11px] kf-text-sec mb-1">Alıcı Hesap (Giriş)</label>
                 <select id="qa-to-bank" class="w-full px-2.5 py-2 text-xs kf-input">
-                  ${banks.map((b) => `<option value="${b.id}" ${defaultToBank === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
+                  ${banks.map((b) => `<option value="${b.id}" ${defaultToBank === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
                 </select>
               </div>
             </div>
           </div>
 
+          <!-- EFT / FAST (3. KİŞİYE GÖNDERİM) KOMİSYON ALANI -->
+          <div id="qa-eft-wrap" class="${isEftFast ? '' : 'hidden'} p-3.5 rounded-xl kf-subtle space-y-2.5">
+            <label class="flex items-start gap-2.5 cursor-pointer select-none">
+              <input id="qa-eft-fee-enabled" type="checkbox" ${initialEftFeeEnabled ? 'checked' : ''} onchange="toggleEftFeeFields(this.checked)" class="mt-0.5 w-4 h-4 rounded shrink-0" />
+              <div class="text-xs">
+                <div class="font-semibold">EFT / FAST ücreti kesildi</div>
+                <div class="text-[11px] kf-text-muted">Aynı banka (havale) veya ücretsiz banka ise tiki kaldırabilirsin</div>
+              </div>
+            </label>
+            <div id="qa-eft-fee-fields" class="${initialEftFeeEnabled ? '' : 'hidden'} pt-2 border-t kf-divider flex flex-wrap items-center justify-between gap-2.5">
+              <div class="flex items-center gap-2">
+                <label for="qa-eft-fee" class="text-[11px] kf-text-sec font-medium">Banka Komisyonu (₺):</label>
+                <input
+                  id="qa-eft-fee"
+                  type="text"
+                  value="${initialEftFee.toFixed(2)}"
+                  data-manual="${isEdit ? '1' : '0'}"
+                  oninput="this.dataset.manual='1'; updateEftFeePreview(false);"
+                  class="w-24 px-2.5 py-1.5 text-xs font-mono-num font-bold kf-input"
+                />
+              </div>
+              <span class="text-[10px] kf-text-muted">TCMB 2026 (BSMV dahil): 8,37 / 16,76 / 209,38 ₺</span>
+            </div>
+            <div id="qa-eft-summary" class="text-[11px] font-mono-num kf-text-sec"></div>
+          </div>
+
           <div>
             <label class="block text-xs kf-text-sec mb-1">Başlık / Açıklama</label>
-            <input id="qa-title" type="text" ${kind === 'transfer' ? '' : 'required'} value="${tx ? escapeHTML(tx.title) : ''}" placeholder="${kind === 'transfer' ? 'Boş bırakılırsa otomatik hesap adları yazılır' : 'Örn: Kahve, Market, Burs...'}" class="w-full px-3.5 py-2 text-sm kf-input" />
+            <input id="qa-title" type="text" ${kind === 'transfer' ? '' : 'required'} value="${tx ? escapeHTML(tx.title) : ''}" placeholder="${kind === 'transfer' ? 'Boş bırakılırsa otomatik hesap adları yazılır' : isEftFast ? 'Örn: Ahmet (Kira), Mehmet (Borç)...' : 'Örn: Kahve, Market, Burs...'}" class="w-full px-3.5 py-2 text-sm kf-input" />
           </div>
 
           <div class="grid grid-cols-2 gap-2.5">
@@ -482,23 +522,27 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
             </div>
           </div>
 
-          <div id="qa-bank-wrap" class="${appState.data.settings.showBankAccounts && banks.length > 0 && kind !== 'transfer' && kind !== 'card_expense' ? '' : 'hidden'}">
-            <label class="block text-xs kf-text-sec mb-1">Banka Hesabı</label>
-            <select id="qa-bank" class="w-full px-3 py-2 text-sm kf-input">
-              <option value="">Hesap Seçme</option>
-              ${banks.map((b) => `<option value="${b.id}" ${tx && tx.bankAccountId === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency)})</option>`).join('')}
+          <div id="qa-bank-wrap" class="${showBankSelector ? '' : 'hidden'}">
+            <label id="qa-bank-label" class="block text-xs kf-text-sec mb-1">${isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı'}</label>
+            <select id="qa-bank" ${isEftFast ? 'required' : ''} class="w-full px-3 py-2 text-sm kf-input">
+              <option value="">${isEftFast ? 'Banka Hesabı Seçin (Zorunlu)' : 'Hesap Seçme'}</option>
+              ${banks.map((b) => `<option value="${b.id}" ${tx && tx.bankAccountId === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
             </select>
           </div>
 
           <div id="qa-card-wrap" class="hidden space-y-2.5 p-3 rounded-xl kf-subtle">
-            <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block text-[11px] kf-text-muted mb-1">Kredi Kartı</label>
+              <select id="qa-card-id" class="w-full px-2.5 py-2 text-xs kf-input">${cards.map((c) => `<option value="${c.id}">${escapeHTML(c.name)}</option>`).join('')}</select>
+            </div>
+            <label class="flex items-center gap-2 cursor-pointer select-none pt-0.5">
+              <input id="qa-card-is-inst" type="checkbox" onchange="document.getElementById('qa-card-inst-fields')?.classList.toggle('hidden', !this.checked)" class="w-4 h-4 rounded" />
+              <span class="text-xs font-medium">Taksitli harcama <span class="text-[11px] kf-text-muted font-normal">(işaretsizse tek çekim)</span></span>
+            </label>
+            <div id="qa-card-inst-fields" class="hidden grid grid-cols-2 gap-2 pt-1 border-t kf-divider">
               <div>
-                <label class="block text-[11px] kf-text-muted mb-1">Kredi Kartı</label>
-                <select id="qa-card-id" class="w-full px-2 py-1.5 text-xs kf-input">${cards.map((c) => `<option value="${c.id}">${escapeHTML(c.name)}</option>`).join('')}</select>
-              </div>
-              <div>
-                <label class="block text-[11px] kf-text-muted mb-1">Taksit</label>
-                <select id="qa-card-inst" class="w-full px-2 py-1.5 text-xs kf-input">${[1, 2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}">${n === 1 ? 'Tek Çekim' : n + ' Taksit'}</option>`).join('')}</select>
+                <label class="block text-[11px] kf-text-muted mb-1">Taksit Sayısı</label>
+                <select id="qa-card-inst" class="w-full px-2 py-1.5 text-xs kf-input">${[2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}">${n} Taksit</option>`).join('')}</select>
               </div>
               <div>
                 <label class="block text-[11px] kf-text-muted mb-1">Aylık Faiz %</label>
@@ -581,16 +625,68 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
     </div>
   `;
   if (window.lucide) lucide.createIcons({ nodes: [root] });
+  if (isEftFast) updateEftFeePreview(!isEdit);
   setTimeout(() => document.getElementById('qa-amount')?.focus(), 30);
+}
+
+// 2026 TCMB mobil/internet bankacılığı EFT/FAST azami ücret kademeleri (%5 BSMV dahil)
+function calculateDefaultEftFastFeeTRY(amountTRY) {
+  const amt = Math.max(0, Number(amountTRY) || 0);
+  if (amt <= 0) return 8.37;
+  if (amt <= 8300) return 8.37;
+  if (amt <= 399000) return 16.76;
+  return 209.38;
+}
+
+function toggleEftFeeFields(checked) {
+  document.getElementById('qa-eft-fee-fields')?.classList.toggle('hidden', !checked);
+  updateEftFeePreview(false);
+}
+
+function updateEftFeePreview(recalcAuto = false) {
+  const kind = document.getElementById('qa-kind')?.value;
+  if (kind !== 'eft_fast') return;
+
+  const amount = evaluateMathExpression(document.getElementById('qa-amount')?.value) || 0;
+  const curr = document.getElementById('qa-curr')?.value || 'TRY';
+  const amountTRY = amount * getCurrencyRate(curr);
+  const enabled = Boolean(document.getElementById('qa-eft-fee-enabled')?.checked);
+  const feeEl = document.getElementById('qa-eft-fee');
+  const summaryEl = document.getElementById('qa-eft-summary');
+
+  if (recalcAuto && feeEl && feeEl.dataset.manual !== '1') {
+    feeEl.value = calculateDefaultEftFastFeeTRY(amountTRY).toFixed(2);
+  }
+
+  const feeTRY = enabled ? Math.max(0, evaluateMathExpression(feeEl?.value) || 0) : 0;
+  if (!summaryEl) return;
+
+  if (amount <= 0) {
+    summaryEl.innerHTML = enabled
+      ? `Kesilecek tahmini komisyon: <strong class="kf-text-amber">${formatMoney(feeTRY, 'TRY', true)}</strong>`
+      : 'Komisyonsuz gönderim (0,00 ₺)';
+    return;
+  }
+
+  if (!enabled || feeTRY <= 0) {
+    summaryEl.innerHTML = `Hesaptan çıkış: <strong class="kf-text-danger">${formatMoney(amount, curr, true)}</strong> <span class="kf-text-emerald">(Komisyonsuz)</span>`;
+    return;
+  }
+
+  const totalTRY = Math.round((amountTRY + feeTRY) * 100) / 100;
+  summaryEl.innerHTML = `Hesaptan toplam çıkış: <strong class="kf-text-danger">${formatMoney(totalTRY, 'TRY', true)}</strong> (${formatMoney(amount, curr, true)} + ${formatMoney(feeTRY, 'TRY', true)} komisyon)`;
 }
 
 function onQuickAddKindChange() {
   const kind = document.getElementById('qa-kind').value;
   const isTransfer = kind === 'transfer';
+  const isEftFast = kind === 'eft_fast';
+  const banks = appState.data.bankAccounts || [];
   const list = getCategories(kind.includes('income') ? 'income' : 'expense');
 
   document.getElementById('qa-cat').innerHTML = list.map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('');
   document.getElementById('qa-transfer-wrap').classList.toggle('hidden', !isTransfer);
+  document.getElementById('qa-eft-wrap')?.classList.toggle('hidden', !isEftFast);
   document.getElementById('qa-cat-wrap').classList.toggle('hidden', isTransfer);
   document.getElementById('qa-date-wrap').classList.toggle('col-span-2', isTransfer);
   document.getElementById('qa-card-wrap').classList.toggle('hidden', kind !== 'card_expense');
@@ -611,15 +707,34 @@ function onQuickAddKindChange() {
   const titleInput = document.getElementById('qa-title');
   if (titleInput) {
     titleInput.required = !isTransfer;
-    titleInput.placeholder = isTransfer ? 'Boş bırakılırsa otomatik hesap adları yazılır' : 'Örn: Kahve, Market, Burs...';
+    titleInput.placeholder = isTransfer
+      ? 'Boş bırakılırsa otomatik hesap adları yazılır'
+      : isEftFast
+      ? 'Örn: Ahmet (Kira), Mehmet (Borç)...'
+      : 'Örn: Kahve, Market, Burs...';
   }
 
-  const showBank =
-    appState.data.settings.showBankAccounts &&
-    appState.data.bankAccounts.length > 0 &&
-    kind !== 'card_expense' &&
-    !isTransfer;
+  const showBank = shouldShowBankSelectorForKind(kind, banks);
   document.getElementById('qa-bank-wrap').classList.toggle('hidden', !showBank);
+
+  const bankSelect = document.getElementById('qa-bank');
+  const bankLabel = document.getElementById('qa-bank-label');
+  if (bankSelect) {
+    bankSelect.required = Boolean(isEftFast && showBank);
+    const firstOpt = bankSelect.options[0];
+    if (firstOpt && firstOpt.value === '') {
+      firstOpt.textContent = isEftFast ? 'Banka Hesabı Seçin (Zorunlu)' : 'Hesap Seçme';
+    }
+  }
+  if (bankLabel) {
+    bankLabel.textContent = isEftFast ? 'Gönderim Yapılacak Banka Hesabı *' : 'Banka Hesabı';
+  }
+
+  if (isEftFast) {
+    const feeEl = document.getElementById('qa-eft-fee');
+    if (feeEl) feeEl.dataset.manual = '0';
+    updateEftFeePreview(true);
+  }
 }
 
 function toggleSplitFields(checked) {
@@ -760,8 +875,9 @@ function submitQuickAdd(e, editId) {
       return;
     }
     const cardId = document.getElementById('qa-card-id').value;
-    const installments = Number(document.getElementById('qa-card-inst').value) || 1;
-    const interestRate = parseFloat(document.getElementById('qa-card-rate').value.replace(',', '.')) || 0;
+    const isInst = Boolean(document.getElementById('qa-card-is-inst')?.checked);
+    const installments = isInst ? (Number(document.getElementById('qa-card-inst')?.value) || 2) : 1;
+    const interestRate = isInst ? (parseFloat(String(document.getElementById('qa-card-rate')?.value || '0').replace(',', '.')) || 0) : 0;
     const splitEnabled = Boolean(document.getElementById('qa-split-enabled')?.checked);
 
     if (splitEnabled) pushUndoSnapshot();
@@ -807,6 +923,12 @@ function submitQuickAdd(e, editId) {
 
   let bankAccountId = document.getElementById('qa-bank')?.value || null;
   let toBankAccountId = null;
+  const isEftFast = kind === 'eft_fast';
+  const storedKind = isEftFast ? 'expense' : kind;
+  const eftFeeEnabled = isEftFast && Boolean(document.getElementById('qa-eft-fee-enabled')?.checked);
+  const bankFeeTRY = eftFeeEnabled
+    ? Math.max(0, Math.round((evaluateMathExpression(document.getElementById('qa-eft-fee')?.value) || 0) * 100) / 100)
+    : 0;
 
   if (kind === 'transfer') {
     bankAccountId = document.getElementById('qa-from-bank')?.value || null;
@@ -820,10 +942,18 @@ function submitQuickAdd(e, editId) {
       const toName = appState.data.bankAccounts.find((b) => b.id === toBankAccountId)?.name || 'Hesap';
       title = `${fromName} → ${toName}`;
     }
-  } else if (!title) {
-    showToast('Lütfen başlık / açıklama gir.', 'warning');
-    return;
+  } else {
+    if (!title) {
+      showToast('Lütfen başlık / açıklama gir.', 'warning');
+      return;
+    }
+    if (isEftFast && !bankAccountId) {
+      showToast('EFT / FAST işlemi için banka hesabı seçmelisin.', 'warning');
+      return;
+    }
   }
+
+  const finalTags = isEftFast ? Array.from(new Set([...tags, 'eft-fast'])) : tags;
 
   if (editId) {
     const idx = appState.data.transactions.findIndex((t) => t.id === editId);
@@ -833,8 +963,10 @@ function submitQuickAdd(e, editId) {
 
       const updatedTx = {
         ...oldTx,
-        kind,
-        status: kind.startsWith('upcoming') ? 'pending' : 'realized',
+        kind: storedKind,
+        isEftFast: isEftFast || undefined,
+        bankFeeTRY: isEftFast ? bankFeeTRY : undefined,
+        status: storedKind.startsWith('upcoming') ? 'pending' : 'realized',
         title,
         amount,
         currency,
@@ -843,10 +975,10 @@ function submitQuickAdd(e, editId) {
         category,
         bankAccountId,
         toBankAccountId,
-        tags,
+        tags: finalTags,
         note,
-        certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
-        expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : oldTx.expenseSubtype
+        certainty: storedKind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
+        expenseSubtype: storedKind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : oldTx.expenseSubtype
       };
 
       appState.data.transactions[idx] = updatedTx;
@@ -854,13 +986,15 @@ function submitQuickAdd(e, editId) {
     }
     showToast('İşlem güncellendi.');
   } else {
-    const splitEnabled = kind === 'expense' && Boolean(document.getElementById('qa-split-enabled')?.checked);
+    const splitEnabled = storedKind === 'expense' && !isEftFast && Boolean(document.getElementById('qa-split-enabled')?.checked);
     if (splitEnabled) pushUndoSnapshot();
 
     const newTx = {
       id: uid(),
-      kind,
-      status: kind.startsWith('upcoming') ? 'pending' : 'realized',
+      kind: storedKind,
+      isEftFast: isEftFast || undefined,
+      bankFeeTRY: isEftFast ? bankFeeTRY : undefined,
+      status: storedKind.startsWith('upcoming') ? 'pending' : 'realized',
       title,
       amount,
       currency,
@@ -869,16 +1003,16 @@ function submitQuickAdd(e, editId) {
       category,
       bankAccountId,
       toBankAccountId,
-      tags: splitEnabled ? Array.from(new Set([...tags, 'ortak-harcama'])) : tags,
+      tags: splitEnabled ? Array.from(new Set([...finalTags, 'ortak-harcama'])) : finalTags,
       note,
-      certainty: kind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
-      expenseSubtype: kind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : undefined
+      certainty: storedKind === 'upcoming_income' ? document.getElementById('qa-certainty').value : undefined,
+      expenseSubtype: storedKind === 'upcoming_expense' ? document.getElementById('qa-subtype').value : undefined
     };
     appState.data.transactions.unshift(newTx);
     applyTxToBankBalance(newTx, 1);
 
     const splitRec =
-      kind === 'expense'
+      storedKind === 'expense' && !isEftFast
         ? createSplitReceivableIfEnabled({
             amount,
             currency,
@@ -886,7 +1020,7 @@ function submitQuickAdd(e, editId) {
             date,
             title,
             bankAccountId,
-            tags
+            tags: finalTags
           })
         : null;
 
@@ -895,6 +1029,12 @@ function submitQuickAdd(e, editId) {
         `Harcama kaydedildi ve ${formatMoney(splitRec.amount, currency)} Gelecek (Alacaklar) sekmesine eklendi!`,
         'success',
         { allowUndo: true }
+      );
+    } else if (isEftFast) {
+      showToast(
+        bankFeeTRY > 0
+          ? `EFT/FAST kaydedildi (+${formatMoney(bankFeeTRY, 'TRY')} banka komisyonu).`
+          : 'Komisyonsuz EFT/FAST kaydedildi.'
       );
     } else {
       showToast(kind === 'transfer' ? 'Hesaplar arası transfer tamamlandı.' : 'İşlem kaydedildi.');
@@ -910,6 +1050,28 @@ function deleteTx(id) {
   const tx = appState.data.transactions.find((t) => t.id === id);
   if (!tx) return;
   pushUndoSnapshot();
+  if (typeof recordRecentlyDeleted === 'function') {
+    const typeLabel = tx.isEftFast
+      ? 'EFT / FAST'
+      : tx.kind === 'transfer'
+      ? 'Transfer'
+      : tx.kind === 'income'
+      ? 'Gelir'
+      : tx.kind === 'upcoming_income'
+      ? 'Beklenen Gelir'
+      : tx.kind === 'upcoming_expense'
+      ? 'Planlı Ödeme'
+      : 'Gider';
+    recordRecentlyDeleted({
+      entityType: 'transaction',
+      typeLabel,
+      title: tx.title,
+      subtitle: `${formatDateTR(tx.date)} • ${tx.category || 'Diğer'}`,
+      amount: tx.amount,
+      currency: tx.currency || 'TRY',
+      payload: JSON.parse(JSON.stringify(tx))
+    });
+  }
   applyTxToBankBalance(tx, -1);
   appState.data.transactions = appState.data.transactions.filter((t) => t.id !== id);
   persist();

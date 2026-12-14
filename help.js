@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Rehber, Yardım & S.S.S. (FAQ) Modülü (help.js)
+// DiJüzdan v1.6 — Rehber, Yardım & S.S.S. (FAQ) Modülü (help.js)
 // Sekme rehberi, pratik kullanım ipuçları, arama destekli Sıkça Sorulan Sorular
 // =============================================================================
 
@@ -38,7 +38,8 @@ const HELP_SECTIONS = [
     desc: 'Kart limitlerini, faizli/faizsiz taksit planlarını, ekstre kesim ve son ödeme tarihlerini takip edersin.',
     points: [
       'Kart harcamaları anlık nakit kasandan düşmez; ekstreyi ödediğinde seçtiğin hesaptan düşülür.',
-      'Ekstre Öde ekranında tek tıkla "Bu Dönem Borcu"nu kapatabilir veya "Tüm Borç (Taksitler Dahil)" ile kartı tamamen sıfırlayabilirsin.',
+      'Ekstre Öde ekranında tek tıkla "Asgari" tutarı seçebilir, "Dönemi Kapat & Taksitleri 1 Ay İlerlet" diyebilir veya "Tüm Borç (Taksitler Dahil)" ile kartı tamamen sıfırlayabilirsin.',
+      'Kartın asgari ödeme oranını limitine göre otomatik önerilen değerle veya elle düzenleyebilir; asgari ödendikten sonra son ödeme hatırlatıcısının kapandığını görebilirsin.',
       '"Takvim" butonuyla kartın son ödeme gününü .ics olarak takvimine ekleyebilir, 18 farklı kart teması ile kartlarını ayırt edebilirsin.'
     ]
   },
@@ -62,9 +63,10 @@ const HELP_SECTIONS = [
     desc: 'Önümüzdeki faturalar, kira/yurt ödemeleri, abonelikler ve tek seferlik planlı harcamalarını unutmadan yönetirsin.',
     points: [
       '"Geçen Ayın Sabitlerini Bu Aya Aktar" butonuyla düzenli faturalarını tek tıkla yeni aya kopyalayabilirsin.',
+      'Kredilerim panelinde çekilen banka, aylık faiz, sigorta/masraf dahil toplam geri ödeme ve taksit ilerlemesini takip edebilir, kilitli taksit tutarıyla veya erken ödeme indirimiyle ödeme alabilirsin.',
       'Abonelik Merkezi panelinde aktif aboneliklerinin yıllık toplam yükünü görüp duraklatabilir, "✓ Ödendi" işleyebilir veya "Takvim" ile .ics hatırlatıcı indirebilirsin.',
       'Planlı ödemelerdeki "Takvim" butonuyla vade gününü .ics dosyası olarak takvimine aktarabilirsin.',
-      'Vadesine 3 gün veya daha az kalan ödemeler Durum sekmesinde otomatik hatırlatma şeridi olarak görünür.'
+      'Vadesine 3 gün veya daha az kalan ödemeler ve kredi taksitleri Durum sekmesinde otomatik hatırlatma şeridi olarak görünür.'
     ]
   },
   {
@@ -74,7 +76,8 @@ const HELP_SECTIONS = [
     badge: 'Kasa Dışı Varlık',
     desc: 'Altın, döviz, hisse, fon veya kripto birikimlerinin maliyet ve güncel kâr/zarar durumunu takip edersin.',
     points: [
-      'Yatırımlar günlük harcama limitini etkilemez ama "Toplam Varlık" kartına otomatik eklenir.',
+      'Yatırımlar günlük harcama limitini etkilemez ama "Toplam Varlık" ve "Net Değer" hesaplarına otomatik eklenir.',
+      'Altın seçtiğinde Gram, Çeyrek, Yarım, Tam, Cumhuriyet (Ata) ve 22 Ayar Bilezik seçenekleriyle gram çarpanlı canlı fiyat güncellemesi yapabilirsin.',
       'Tablo içinden güncel birim fiyatı doğrudan düzenleyip anlık kâr/zarar oranını görebilirsin.'
     ]
   },
@@ -83,10 +86,11 @@ const HELP_SECTIONS = [
     tabId: 'settings',
     title: 'Ayarlar',
     badge: 'Kişiselleştirme & Yedek',
-    desc: 'Temanı, 4 haneli PIN kilidini, canlı döviz kurlarını, kendi gelir/gider kategorilerini, bütçe limitlerini ve yedeklerini yönetirsin.',
+    desc: 'Temanı, 4 haneli PIN kilidini, son silinen kayıtları, canlı döviz kurlarını, kendi gelir/gider kategorilerini, bütçe limitlerini ve yedeklerini yönetirsin.',
     points: [
+      'Son Silinenler sekmesinde toast Geri Al süresi kaçsa bile son 10 silinen kaydı tek tıkla geri yükleyebilirsin.',
       'Tek tıkla canlı döviz kurlarını çekebilir veya kendi özel para birimini ekleyebilirsin.',
-      '4 Haneli PIN Kilidi ile uygulama açılışında ekstra güvenlik sağlayabilir, Net Varlık Zaman Çizelgesi görünümünü açıp kapatabilirsin.',
+      '4 Haneli PIN Kilidi ile uygulama açılışında ekstra güvenlik sağlayabilir; Net Varlık Zaman Çizelgesi ve Kredilerim görünümünü açıp kapatabilirsin.',
       'JSON ile tam yedek alabilir veya Excel (CSV) formatında dışa/içe aktarım yapabilirsin.'
     ]
   }
@@ -94,36 +98,28 @@ const HELP_SECTIONS = [
 
 const HELP_FAQS = [
   {
-    q: 'Gidecek sekmesinde bir şeyi ödediğimde Net Kullanılabilir Bakiye ve Günlük Harcama Limiti neden değişmedi?',
-    a: 'Çünkü Net Kullanılabilir Bakiye formülü "Mevcut Kasa + Kesin Gelecek − Bu Ay Gidecek" şeklindedir. Planlı ödeme daha Gidecek listesinde dururken tutarı zaten harcayabileceğin paradan düşülmüş sayılıyordu. Ödemeyi yaptığında kasandan o tutar çıkar ama Gidecek borcun da aynı tutarda azaldığı için net bakiye ve günlük limitin dengede kalır.'
+    q: 'Yanlışlıkla bir işlemi, kartı, krediyi veya hedefi sildim. Geri alabilir miyim?',
+    a: 'Evet! Silme veya ödeme işlemi yaptığında sağ üstte 5,5 saniyeliğine çıkan bildirimdeki "Geri Al" butonuna basarsan hem kayıt hem de banka bakiyen anında eski haline döner. Süreyi kaçırırsan Ayarlar → Son Silinenler sekmesinden son 10 silinen kaydı tek tıkla geri yükleyebilirsin.'
   },
   {
-    q: 'Verilerim güvende mi? Banka şifresi veya kart numarası gerekiyor mu?',
-    a: 'Hayır! DiJüzdan hiçbir bankana bağlanmaz ve asla kart numarası, IBAN ya da banka şifresi istemez. Sadece senin elle girdiğin tutarlarla kendi özel bütçe defterini tutar. Yerel Modda verilerin yalnızca kendi cihazında kalır; Bulut Hesabında ise satır bazlı güvenlik (RLS) ile verilerine senden başka hiç kimse erişemez.'
+    q: 'Asgari ödeme yaptığımda hatırlatıcı neden kalkıyor ve kartta ne değişiyor?',
+    a: 'Ekstre Öde ekranında "Asgari Ödeme Yap" seçtiğinde bu ayın asgari yükümlülüğü tamamlanmış sayılır; dönem kapatılmadan kalan borç ve limit güncellenir, Durum sekmesindeki son ödeme hatırlatıcısı kalkar ve kart üzerinde "✓ Bu ay asgari ödendi" ile tahmini devir faizi görünür.'
   },
   {
-    q: 'Yerel Mod ile Bulut Hesabı arasındaki fark nedir?',
-    a: 'Yerel Modda üyelik açmadan tarayıcında anında kullanabilirsin; veriler sadece o cihazda saklanır. Ücretsiz Bulut Hesabı açtığında ise verilerin PC ve telefonun arasında gerçek zamanlı eşitlenir. Ayrıca iki mod birbirinden %100 izoledir; yerel deneme verilerin bulut hesabına karışmaz.'
+    q: 'Kredilerim panelinde taksit tutarı neden kilitli ve erken ödeme indirimi nasıl çalışır?',
+    a: 'Taksit öderken yanlışlıkla fazla tutar girilmesini önlemek için tutar kutusu varsayılan olarak kilitlidir. Kampanya veya erken ödeme indirimi varsa "Erken ödeme / indirimli tutar ile öde" kutucuğunu işaretleyip taksit tutarından düşük bir tutar girerek taksiti 1 ay ilerletebilirsin; indirim farkı işlem notuna yazılır.'
   },
   {
-    q: 'Kredi kartı harcaması yaptığımda neden mevcut kasamdan düşmüyor?',
-    a: 'Çünkü kredi kartı harcaması o an cebindeki nakdi değil, kart limitini kullanır. Ne zaman "Kredi Kartları → Ekstreyi Öde" diyerek ödeme yaparsan, ödediğin tutar o zaman seçtiğin banka hesabından ve kasandan düşülür.'
+    q: 'Kredi eklerken sigorta veya dosya masrafı nasıl hesaplanır?',
+    a: 'Kredi formuna Sigorta / Dosya Masrafı girdiğinde toplam geri ödeme tahminine otomatik dahil edilir; istersen Toplam Geri Ödeme kutusuna bankanın kesin ödeme planındaki tutarı doğrudan yazabilirsin.'
   },
   {
-    q: 'Karttaki tüm borcu (gelecek taksitler dahil) tek seferde nasıl kapatırım?',
-    a: 'Kredi Kartları sekmesinde ilgili kartın "Ekstreyi Öde" butonuna bas. Açılan pencerede "Tüm Borç (Taksitler Dahil)" kutusuna tıklayıp onayla. Tüm açık tek çekimler ve gelecek taksitler tek seferde kapanır, kart borcun 0,00 ₺ olur.'
+    q: 'EFT / FAST gönderiminde banka komisyonu nasıl takip edilir?',
+    a: 'Hızlı Ekle’de "EFT / FAST (3. Kişiye Gönderim)" seçtiğinde gönderim yapılacak banka hesabı zorunludur ve tutara göre 2026 TCMB kademeleri otomatik önerilir. Komisyonu elle değiştirebilir veya ücretsiz/aynı banka işlemlerinde tiki kaldırabilirsin; komisyon hesaptan düşülür ve Günlük Akış özetinde takip edilir.'
   },
   {
-    q: 'İki hesabım arasında para aktardım (ör. Ziraat’ten Nakit’e), nasıl girmeliyim?',
-    a: 'Gelir veya gider olarak değil, Hızlı Ekle (+) menüsünden "Hesaplar Arası Transfer (Virman)" seçeneğiyle gir. Böylece iki hesabın bakiyesi doğru güncellenir ama aylık Gelir/Gider grafiklerin ve harcama ortalaman bozulmaz.'
-  },
-  {
-    q: 'Ortak harcamayı nasıl bölerim ve arkadaşım parça parça atarsa ne yaparım?',
-    a: 'Hızlı Ekle’de gider veya kart harcaması girerken "Ortak Harcama (Hesabı Bölüş)" kutucuğunu açıp kişi sayısını seç; arkadaşlarının payı Gelecek sekmesine alacak olarak eklenir. Arkadaşın tutarın bir kısmını gönderdiğinde Gelecek sekmesinde "Kısmi Tahsilat" ile o kadarını tahsil edip kalan alacağı açık bırakabilirsin.'
-  },
-  {
-    q: 'Yanlışlıkla bir işlemi, kartı veya hedefi sildim. Geri alabilir miyim?',
-    a: 'Evet! Silme veya ödeme işlemi yaptığında sağ üstte 5,5 saniyeliğine çıkan bildirimdeki "Geri Al" butonuna basarsan hem kayıt hem de banka bakiyen anında eski haline döner.'
+    q: 'Altın yatırımlarında Çeyrek, Yarım, Tam veya Bilezik nasıl eklenir ve güncellenir?',
+    a: 'Yatırım formunda Tür olarak "Altın" seçtiğinde altın alt türü açılır; varlık adı ve miktar birimi (gr/adet) otomatik ayarlanır. "Fiyatları Güncelle" butonuna bastığında seçili alt türe uygun gram çarpanlarıyla güncel fiyat hesaplanır.'
   },
   {
     q: 'Hızlı Ekle ekranında hesap makinesi ve şablonlar nasıl kullanılır?',

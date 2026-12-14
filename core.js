@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.5.1 — Çekirdek Motoru (core.js)
+// DiJüzdan v1.6 — Çekirdek Motoru (core.js)
 // Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
 // Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
 // Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma,
@@ -212,7 +212,6 @@ function getCurrencyRate(code) {
   return Number(getCurrencyObj(code).rateToTRY) || 1;
 }
 
-// Varsayılan + kullanıcının eklediği özel kategorileri birleştirir
 function getCategories(kind = 'expense') {
   const defaults = kind === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
   const custom = (appState.data?.customCategories || [])
@@ -221,7 +220,6 @@ function getCategories(kind = 'expense') {
   return Array.from(new Set([...defaults, ...custom]));
 }
 
-// Kategori rengini önce kullanıcının özel seçiminden, yoksa varsayılan paletten döndürür
 function getCategoryColor(name, fallbackIdx = 0) {
   if (appState.data?.categoryColors?.[name]) return appState.data.categoryColors[name];
   const custom = (appState.data?.customCategories || []).find((c) => c.name === name);
@@ -236,7 +234,8 @@ function convertFromTRY(amountTRY, targetCode) {
 
 function getAmountTRY(tx) {
   const rate = tx.currency === 'TRY' ? 1 : (tx.rateToTRY || getCurrencyRate(tx.currency) || 1);
-  return (Number(tx.amount) || 0) * rate;
+  const feeTRY = Math.max(0, Number(tx.bankFeeTRY) || 0);
+  return Math.round(((Number(tx.amount) || 0) * rate + feeTRY) * 100) / 100;
 }
 
 function isPrivacyOn() {
@@ -267,7 +266,6 @@ function formatPercentTR(rate, maxDecimals = 2) {
   }).format(safe);
 }
 
-// Donut grafik merkezi için sıkışma önleyici akıllı tutar biçimlendirici
 function formatDonutCenter(amountTRY) {
   const target = appState.data?.settings?.displayCurrency || 'TRY';
   const sym = getCurrencySymbol(target);
@@ -489,7 +487,6 @@ function createSampleData() {
     }
   ];
 
-  // Tek dokunuşla Hızlı Ekle şablonları (v1.4)
   const quickTemplates = [
     {
       id: uid(),
@@ -526,7 +523,6 @@ function createSampleData() {
     }
   ];
 
-  // Abonelik Merkezi varsayılan örnek abonelikleri (v1.4)
   const subscriptions = [
     {
       id: uid(),
@@ -576,6 +572,7 @@ function createSampleData() {
     syncCashWithBanks: true,
     showSavingsGoals: true,
     showNetWorthTimeline: true,
+    showLoans: true,
     pinEnabled: false,
     pinHash: '',
     ratesUpdatedAt: null,
@@ -593,6 +590,8 @@ function createSampleData() {
     savingsGoals,
     quickTemplates,
     subscriptions,
+    loans: [],
+    recentlyDeleted: [],
     customCategories: [],
     categoryColors: {},
     categoryLimits,
@@ -617,6 +616,8 @@ function normalizeData(parsed) {
     savingsGoals: Array.isArray(parsed.savingsGoals) ? parsed.savingsGoals : [],
     quickTemplates: Array.isArray(parsed.quickTemplates) ? parsed.quickTemplates : [],
     subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
+    loans: Array.isArray(parsed.loans) ? parsed.loans : [],
+    recentlyDeleted: Array.isArray(parsed.recentlyDeleted) ? parsed.recentlyDeleted.slice(0, 10) : [],
     customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
     categoryColors: parsed.categoryColors && typeof parsed.categoryColors === 'object' ? parsed.categoryColors : {},
     categoryLimits: parsed.categoryLimits || {},
@@ -628,6 +629,7 @@ function normalizeData(parsed) {
       syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false,
       showSavingsGoals: parsed.settings?.showSavingsGoals !== false,
       showNetWorthTimeline: parsed.settings?.showNetWorthTimeline !== false,
+      showLoans: parsed.settings?.showLoans !== false,
       pinEnabled: Boolean(parsed.settings?.pinEnabled),
       pinHash: typeof parsed.settings?.pinHash === 'string' ? parsed.settings.pinHash : '',
       ratesUpdatedAt: parsed.settings?.ratesUpdatedAt || null,
@@ -637,7 +639,6 @@ function normalizeData(parsed) {
   };
 }
 
-// Misafir (Yerel) depo ile giriş yapmış kullanıcı önbelleği %100 izole tutulur
 const StorageService = {
   GUEST_KEY: 'dijuzdan_v1_guest_data',
   userKey(userId) {
@@ -692,43 +693,38 @@ const appState = {
   data: StorageService.loadGuest(),
   activeTab: 'dashboard',
   selectedMonthIndex: 9,
-  // Günlük Akış filtreleri
   flowGranularity: 'month',
   flowCursor: new Date(),
   flowSelectedDay: null,
   flowSearch: '',
   flowTypeFilter: 'all',
   flowActiveTag: null,
-  // Kredi Kartları
   selectedCardId: null,
   cardSubTab: 'expenses',
-  // Simülatör
   simAmount: '6000',
   simCurr: 'TRY',
   simInstallments: 3,
   simInterest: '0',
-  // Yatırım, Geri Bildirim & Rehber
   invFormOpen: false,
   invRatesLoading: false,
   feedbackType: 'Öneri',
   feedbackRating: 5,
   helpSearch: '',
   settingsCatTab: 'expense',
+  settingsSection: 'general',
   ratesLoading: false,
-  // Auth & Senkronizasyon
   user: null,
   isGuestMode: false,
-  syncStatus: 'local', // 'local' | 'syncing' | 'synced' | 'offline' | 'error'
+  syncStatus: 'local',
   syncError: '',
   pendingCloudSync: false,
-  authMode: 'login', // 'login' | 'signup' | 'forgot' | 'recovery'
-  // Mobil PWA
+  authMode: 'login',
   deferredInstallPrompt: null,
   pwaBannerDismissed: sessionStorage.getItem('dijuzdan_pwa_dismissed') === '1'
 };
 
 // =============================================================================
-// 6. GERİ AL (UNDO) MOTORU
+// 6. GERİ AL (UNDO) & SON SİLİNENLER (SON 10 KAYIT) MOTORU
 // =============================================================================
 function pushUndoSnapshot() {
   try {
@@ -740,6 +736,69 @@ function pushUndoSnapshot() {
   } catch {
     lastUndoSnapshot = null;
   }
+}
+
+function recordRecentlyDeleted(entry) {
+  if (!entry) return;
+  if (!Array.isArray(appState.data.recentlyDeleted)) {
+    appState.data.recentlyDeleted = [];
+  }
+  const item = {
+    deletedId: uid(),
+    deletedAt: new Date().toISOString(),
+    ...entry
+  };
+  appState.data.recentlyDeleted = [item, ...appState.data.recentlyDeleted].slice(0, 10);
+}
+
+function restoreRecentlyDeletedItem(deletedId) {
+  const list = appState.data.recentlyDeleted || [];
+  const idx = list.findIndex((item) => item.deletedId === deletedId);
+  if (idx === -1) return;
+
+  const item = list[idx];
+  pushUndoSnapshot();
+
+  if (item.entityType === 'transaction' && item.payload) {
+    const restoredTx = { ...item.payload };
+    appState.data.transactions.unshift(restoredTx);
+    applyTxToBankBalance(restoredTx, 1);
+  } else if (item.entityType === 'subscription' && item.payload) {
+    if (!Array.isArray(appState.data.subscriptions)) appState.data.subscriptions = [];
+    appState.data.subscriptions.unshift({ ...item.payload });
+  } else if (item.entityType === 'loan' && item.payload) {
+    if (!Array.isArray(appState.data.loans)) appState.data.loans = [];
+    appState.data.loans.unshift({ ...item.payload });
+  } else if (item.entityType === 'goal' && item.payload) {
+    if (!Array.isArray(appState.data.savingsGoals)) appState.data.savingsGoals = [];
+    appState.data.savingsGoals.unshift({ ...item.payload });
+  } else if (item.entityType === 'investment' && item.payload) {
+    if (!Array.isArray(appState.data.investments)) appState.data.investments = [];
+    appState.data.investments.push({ ...item.payload });
+  } else if (item.entityType === 'card' && item.cardPayload) {
+    if (!Array.isArray(appState.data.creditCards)) appState.data.creditCards = [];
+    if (!Array.isArray(appState.data.cardExpenses)) appState.data.cardExpenses = [];
+    appState.data.creditCards.push({ ...item.cardPayload });
+    (item.relatedExpenses || []).forEach((exp) => appState.data.cardExpenses.push({ ...exp }));
+  } else if (item.entityType === 'card_expense' && item.payload) {
+    if (!Array.isArray(appState.data.cardExpenses)) appState.data.cardExpenses = [];
+    appState.data.cardExpenses.unshift({ ...item.payload });
+  } else if (item.entityType === 'bank_account' && item.payload) {
+    if (!Array.isArray(appState.data.bankAccounts)) appState.data.bankAccounts = [];
+    appState.data.bankAccounts.push({ ...item.payload });
+  }
+
+  appState.data.recentlyDeleted = list.filter((x) => x.deletedId !== deletedId);
+  persist();
+  renderApp();
+  showToast(`"${item.title || 'Kayıt'}" geri yüklendi!`, 'success', { allowUndo: true });
+}
+
+function clearRecentlyDeletedHistory() {
+  appState.data.recentlyDeleted = [];
+  persist();
+  renderApp();
+  showToast('Son silinenler listesi temizlendi.', 'info');
 }
 
 function undoLastAction() {
@@ -759,12 +818,10 @@ function undoLastAction() {
 // =============================================================================
 // 7. BANKA BAKİYESİ & MERKEZİ METRİK HESAPLAYICILAR
 // =============================================================================
-// sign: +1 (işlemi uygula), -1 (işlemi geri al / sil)
 function applyTxToBankBalance(tx, sign = 1) {
   if (!tx || tx.status !== 'realized') return;
   const amountTRY = getAmountTRY(tx);
 
-  // Hesaplar Arası Transfer (Virman)
   if (tx.kind === 'transfer') {
     const fromBank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
     const toBank = appState.data.bankAccounts.find((b) => b.id === tx.toBankAccountId);
@@ -779,7 +836,6 @@ function applyTxToBankBalance(tx, sign = 1) {
     return;
   }
 
-  // Normal Gelir / Gider
   if (tx.bankAccountId) {
     const bank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
     if (bank) {
@@ -788,15 +844,16 @@ function applyTxToBankBalance(tx, sign = 1) {
     }
   }
 
-  // Kredi kartı ekstre ödemesi silinirse kartın ödenen tutarını geri al
   if (sign === -1 && tx.cardPaymentCardId) {
     const card = appState.data.creditCards.find((c) => c.id === tx.cardPaymentCardId);
     if (card) {
       card.paidAmount = Math.max(0, Math.round(((Number(card.paidAmount) || 0) - amountTRY) * 100) / 100);
+      if ((tx.tags || []).includes('asgari-ödeme') || card.paidAmount <= 0) {
+        card.minPaidMonth = null;
+      }
     }
   }
 
-  // Kumbara aktarımı Günlük Akış'tan silinirse ilgili hedefin birikimini geri al
   if (sign === -1 && tx.goalId && tx.goalDelta) {
     const goal = (appState.data.savingsGoals || []).find((g) => g.id === tx.goalId);
     if (goal) {
@@ -804,17 +861,26 @@ function applyTxToBankBalance(tx, sign = 1) {
     }
   }
 
-  // Kısmi tahsilat Günlük Akış'tan silinirse ilgili alacağa tutarı geri ekle
   if (sign === -1 && tx.partialSourceUpcomingId) {
     const src = appState.data.transactions.find((t) => t.id === tx.partialSourceUpcomingId && t.status === 'pending');
     if (src) {
       src.amount = Math.round(((Number(src.amount) || 0) + (Number(tx.amount) || 0)) * 100) / 100;
     }
   }
+
+  if (sign === -1 && tx.loanPaymentLoanId) {
+    const loan = (appState.data.loans || []).find((l) => l.id === tx.loanPaymentLoanId);
+    if (loan) {
+      loan.paidInstallments = Math.max(0, (Number(loan.paidInstallments) || 0) - 1);
+      if (loan.lastPaidMonth === getMonthKey(tx.date)) {
+        loan.lastPaidMonth = null;
+      }
+    }
+  }
 }
 
 function computeMetrics() {
-  const { transactions, bankAccounts, creditCards, investments, savingsGoals, subscriptions, settings } = appState.data;
+  const { transactions, bankAccounts, creditCards, investments, savingsGoals, subscriptions, loans, settings } = appState.data;
   const now = new Date();
   const todayDay = now.getDate();
   const currentMonth = getMonthKey(getTodayISO());
@@ -827,7 +893,7 @@ function computeMetrics() {
   const paidSubTitlesThisMonth = new Set();
 
   transactions.forEach((tx) => {
-    if (tx.kind === 'transfer') return; // Transferler gelir/gider toplamlarını etkilemez
+    if (tx.kind === 'transfer') return;
     const valTRY = getAmountTRY(tx);
     const txMonth = getMonthKey(tx.date);
     if (tx.status === 'realized' && tx.kind === 'income') {
@@ -846,7 +912,6 @@ function computeMetrics() {
     }
   });
 
-  // Bu ay içinde yenileme günü henüz gelmemiş ve bu ay henüz ödenmemiş aktif abonelikleri de dahil et
   let currentMonthSubsTRY = 0;
   (subscriptions || []).forEach((sub) => {
     if (sub.active === false) return;
@@ -859,8 +924,22 @@ function computeMetrics() {
     }
   });
 
-  currentMonthGidecekTRY = Math.round((currentMonthGidecekTRY + currentMonthSubsTRY) * 100) / 100;
-  allPendingGidecekTRY = Math.round((allPendingGidecekTRY + currentMonthSubsTRY) * 100) / 100;
+  let currentMonthLoansTRY = 0;
+  let totalLoanDebtTRY = 0;
+  if (typeof computeLoanStats === 'function') {
+    (loans || []).forEach((loan) => {
+      const st = computeLoanStats(loan);
+      if (!st.isClosed) {
+        totalLoanDebtTRY += st.remainingTotal;
+        if (!st.isPaidThisMonth) {
+          currentMonthLoansTRY += st.monthlyInstallment;
+        }
+      }
+    });
+  }
+
+  currentMonthGidecekTRY = Math.round((currentMonthGidecekTRY + currentMonthSubsTRY + currentMonthLoansTRY) * 100) / 100;
+  allPendingGidecekTRY = Math.round((allPendingGidecekTRY + currentMonthSubsTRY + currentMonthLoansTRY) * 100) / 100;
 
   const banksTotalTRY = bankAccounts.reduce(
     (sum, b) => sum + (Number(b.balance) || 0) * getCurrencyRate(b.currency),
@@ -889,7 +968,7 @@ function computeMetrics() {
     });
   }
   const toplamVarlikTRY = mevcutKasaTRY + yatirimDegerTRY + kumbaraTotalTRY;
-  const netDegerTRY = Math.round((toplamVarlikTRY - totalCardDebtTRY) * 100) / 100;
+  const netDegerTRY = Math.round((toplamVarlikTRY - totalCardDebtTRY - totalLoanDebtTRY) * 100) / 100;
 
   return {
     currentMonth,
@@ -898,6 +977,7 @@ function computeMetrics() {
     kesinGelecekTRY,
     muhtemelGelecekTRY,
     currentMonthSubsTRY,
+    currentMonthLoansTRY,
     currentMonthGidecekTRY,
     allPendingGidecekTRY,
     netKullanilabilirTRY,
@@ -906,6 +986,7 @@ function computeMetrics() {
     yatirimDegerTRY,
     kumbaraTotalTRY,
     totalCardDebtTRY,
+    totalLoanDebtTRY,
     toplamVarlikTRY,
     netDegerTRY
   };
@@ -928,7 +1009,6 @@ async function fetchLiveExchangeRates() {
   try {
     let ratesFromTRY = null;
 
-    // 1. Birincil kaynak: open.er-api.com (TRY tabanlı 160+ para birimi)
     try {
       const res = await fetch('https://open.er-api.com/v6/latest/TRY');
       if (res.ok) {
@@ -939,7 +1019,6 @@ async function fetchLiveExchangeRates() {
       }
     } catch {}
 
-    // 2. Yedek kaynak: Frankfurter (ECB verisi)
     if (!ratesFromTRY) {
       const res2 = await fetch('https://api.frankfurter.app/latest?from=TRY');
       if (res2.ok) {
@@ -1081,7 +1160,6 @@ function showConfirmModal({ title, message, confirmText = 'Onayla', onConfirm })
   };
 }
 
-// İlk kullanımda demo verileri 1 dokunuşta onay sormadan siler; sonrasında 2 aşamalı güvenlik onayı sorar
 function handleClearDataRequest() {
   if (appState.data.settings.isDemoData) {
     executeClearAllData('Demo verileri temizlendi! Artık kendi bütçenle sıfırdan başlayabilirsin.');
@@ -1151,6 +1229,8 @@ function executeClearAllData(toastText) {
   appState.data.savingsGoals = [];
   appState.data.quickTemplates = [];
   appState.data.subscriptions = [];
+  appState.data.loans = [];
+  appState.data.recentlyDeleted = [];
   appState.data.settings.startingCashTRY = 0;
   appState.data.settings.isDemoData = false;
   persist();
@@ -1386,7 +1466,6 @@ async function saveCloudNow() {
 async function loadCloudDataForUser(user) {
   if (!user || !sbClient) return;
 
-  // İnternet yoksa doğrudan kullanıcının izole yerel önbelleğinden çevrimdışı aç
   if (!navigator.onLine) {
     const cached = StorageService.loadUserCache(user.id);
     appState.data = cached || createSampleData();
@@ -1413,7 +1492,6 @@ async function loadCloudDataForUser(user) {
       appState.data = normalizeData(row.data);
       StorageService.saveUserCache(user.id, appState.data);
     } else {
-      // Yeni bulut hesabı: misafir verisi ASLA aktarılmaz; temiz örnek veriyle başlar
       const cached = StorageService.loadUserCache(user.id);
       appState.data = cached || createSampleData();
       StorageService.saveUserCache(user.id, appState.data);
@@ -1423,7 +1501,6 @@ async function loadCloudDataForUser(user) {
     appState.syncStatus = 'synced';
     appState.syncError = '';
   } catch (err) {
-    // Hata durumunda dahi misafir verisine düşülmez; sadece bu kullanıcının izole önbelleği kullanılır
     const cached = StorageService.loadUserCache(user.id);
     appState.data = cached || createSampleData();
     appState.syncStatus = !navigator.onLine ? 'offline' : 'error';
@@ -1525,7 +1602,7 @@ function showAuthScreen() {
           <i data-lucide="wallet" class="w-7 h-7"></i>
         </div>
         <h1 class="text-2xl font-extrabold tracking-tight">DiJüzdan</h1>
-        <p class="text-xs kf-text-muted">PC ve telefonda anlık senkronize kişisel finans yönetimi</p>
+        <p class="text-xs kf-text-muted">Paranı, kartlarını ve hedeflerini yorulmadan takip et</p>
       </div>
 
       ${!configured ? `
@@ -1673,7 +1750,6 @@ async function handleAuthSubmit(e) {
       return;
     }
 
-    // Giriş Yap
     const { data, error } = await sbClient.auth.signInWithPassword({ email, password });
     if (error) throw error;
     if (data?.user) {
@@ -2189,7 +2265,6 @@ function renderApp() {
   const { displayCurrency, theme } = appState.data.settings;
   const currencies = getCurrencies();
 
-  // Sidebar döviz kurları
   const ratesEl = document.getElementById('sidebar-rates-list');
   if (ratesEl) {
     ratesEl.innerHTML = currencies
@@ -2205,7 +2280,6 @@ function renderApp() {
       .join('');
   }
 
-  // Header dinamik para birimi seçici
   const currRoot = document.getElementById('header-currency-switcher');
   if (currRoot) {
     if (currencies.length <= 4) {
@@ -2220,7 +2294,6 @@ function renderApp() {
     }
   }
 
-  // Gizlilik modu butonu görünümü
   const privBtn = document.getElementById('privacy-toggle-btn');
   if (privBtn) {
     const on = isPrivacyOn();
@@ -2230,21 +2303,18 @@ function renderApp() {
     privBtn.innerHTML = `<i data-lucide="${on ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
   }
 
-  // Header başlık & alt başlık
   const activeNav = NAV_ITEMS.find((n) => n.id === appState.activeTab);
   const titleEl = document.getElementById('header-title');
   const subEl = document.getElementById('header-subtitle');
   if (titleEl) titleEl.textContent = activeNav ? activeNav.label : 'Durum';
   if (subEl) subEl.textContent = `${formatDateTR(getTodayISO())} • Ay sonuna ${metrics.daysLeft} gün kaldı`;
 
-  // Tema butonları
   document.querySelectorAll('.theme-btn').forEach((btn) => {
     const active = btn.dataset.themeBtn === theme;
     btn.style.backgroundColor = active ? 'var(--accent-primary)' : 'transparent';
     btn.style.color = active ? '#ffffff' : 'var(--text-secondary)';
   });
 
-  // Masaüstü navigasyon (tüm sekmeler dahil)
   const dNav = document.getElementById('desktop-nav');
   if (dNav) {
     dNav.innerHTML = NAV_ITEMS.map((item) => {
@@ -2260,7 +2330,6 @@ function renderApp() {
     }).join('');
   }
 
-  // Mobil alt navigasyon (Geri Bildirim ve Rehber üst barda olduğu için alt çubuk sade kalır)
   const mNav = document.getElementById('mobile-nav');
   if (mNav) {
     mNav.innerHTML = NAV_ITEMS.filter((item) => item.id !== 'feedback' && item.id !== 'help')
@@ -2278,7 +2347,6 @@ function renderApp() {
 
   updateSyncBadge();
 
-  // İlgili sekme görünümünü render et
   const main = document.getElementById('main-content');
   if (!main) return;
 
@@ -2304,7 +2372,6 @@ async function bootApp() {
     return;
   }
 
-  // Şifre sıfırlama linkiyle dönüşü yakala
   client.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') {
       appState.authMode = 'recovery';
@@ -2315,7 +2382,6 @@ async function bootApp() {
     }
   });
 
-  // URL hash içinde recovery belirtisi varsa doğrudan yeni şifre ekranını aç
   if (window.location.hash && window.location.hash.includes('type=recovery')) {
     appState.authMode = 'recovery';
     showAuthScreen();
@@ -2378,36 +2444,36 @@ function maybeShowWelcomeTour() {
 }
 
 function openWelcomeModal(step = 0) {
-  welcomeStep = Math.max(0, Math.min(2, Number(step) || 0));
+  welcomeStep = Math.max(0, Math.min(3, Number(step) || 0));
   const root = document.getElementById('modal-root');
   if (!root) return;
 
   const steps = [
     {
-      badge: '1 / 3 • Hoş Geldin',
+      badge: '1 / 4 • Hoş Geldin',
       icon: 'wallet',
-      title: 'DiJüzdan’a Hoş Geldin!',
-      subtitle: 'Karmaşık tablolar olmadan kişisel finansını saniyeler içinde yönet.',
+      title: 'DiJüzdan v1.6’ya Hoş Geldin!',
+      subtitle: 'Karmaşık tablolar olmadan paranı, borçlarını ve birikimlerini tek ekranda yönet.',
       body: `
         <div class="space-y-3 text-xs sm:text-sm kf-text-sec leading-relaxed">
           <p>
-            <strong>DiJüzdan</strong>; nakit akışını, banka hesaplarını, kredi kartı taksitlerini, birikim hedeflerini ve yatırımlarını tek bir sakin ekranda toplamak için tasarlandı.
+            <strong>DiJüzdan</strong>; nakit akışını, banka hesaplarını, kredi kartlarını, kredilerini, birikim hedeflerini ve yatırımlarını tek bir sakin ekranda toplamak için tasarlandı.
           </p>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
             <div class="p-3 rounded-xl kf-subtle">
-              <div class="font-semibold text-xs mb-0.5">⚡ Saniyeler İçinde Kayıt</div>
-              <div class="text-[11px] kf-text-muted">Sağ alttaki <strong>+</strong> butonuyla tutar kutusunda bile <code>140+65</code> gibi hesaplama yapabilirsin.</div>
+              <div class="font-semibold text-xs mb-0.5">🧮 "Alırsam Ne Olur?"</div>
+              <div class="text-[11px] kf-text-muted">Harcama yapmadan önce peşin veya taksitli alımın bütçeni ve günlük limitini nasıl etkileyeceğini hemen test et.</div>
             </div>
             <div class="p-3 rounded-xl kf-subtle">
-              <div class="font-semibold text-xs mb-0.5">🧮 "Alırsam Ne Olur?"</div>
-              <div class="text-[11px] kf-text-muted">Harcama yapmadan önce taksitli veya peşin alımın günlük limitini nasıl etkileyeceğini test et.</div>
+              <div class="font-semibold text-xs mb-0.5">⚡ Hızlı Kayıt, Şablon & Fiş Tarama</div>
+              <div class="text-[11px] kf-text-muted"><strong>+</strong> penceresinde <code>140+65</code> gibi işlem yapabilir, hazır şablon kullanabilir veya kameradan/galeriden fiş okutabilirsin.</div>
             </div>
           </div>
         </div>
       `
     },
     {
-      badge: '2 / 3 • Sekme Rehberi',
+      badge: '2 / 4 • Sekme Rehberi',
       icon: 'compass',
       title: 'Hangi Sekme Sana Nasıl Yardımcı Olur?',
       subtitle: 'Her sekme bütçenin farklı bir parçasını zahmetsizce takip eder.',
@@ -2415,53 +2481,70 @@ function openWelcomeModal(step = 0) {
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           <div class="p-3 rounded-xl kf-subtle">
             <div class="font-semibold kf-text-accent">Durum</div>
-            <div class="text-[11px] kf-text-muted mt-0.5">Mevcut kasan, ay sonuna kadar günlük harcama limitin, 12 aylık grafik, kategori dağılımı ve kumbara hedeflerin.</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Mevcut kasan, günlük harcama limitin, Net Varlık grafiğin, 12 aylık özetin, "Alırsam Ne Olur?" simülatörü ve aylık PDF karne.</div>
           </div>
           <div class="p-3 rounded-xl kf-subtle">
             <div class="font-semibold kf-text-accent">Günlük Akış</div>
-            <div class="text-[11px] kf-text-muted mt-0.5">Harcama ısı haritası takvimi, arama/etiket filtreleri ve hesaplar arası transfer (virman) geçmişin.</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Günlere göre harcama yoğunluğu, virman ve EFT/FAST filtreleri, banka komisyonu takibi ve hızlı arama.</div>
           </div>
           <div class="p-3 rounded-xl kf-subtle">
             <div class="font-semibold kf-text-accent">Kredi Kartları</div>
-            <div class="text-[11px] kf-text-muted mt-0.5">Kart limitlerin, faizli taksit planların, ekstre kesim/son ödeme sayaçları ve tek tıkla borç kapatma.</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Kart limitlerin, taksit planların, asgari ödeme tutarı, dönem veya tüm borcu kapatma ve takvim hatırlatıcıları.</div>
           </div>
           <div class="p-3 rounded-xl kf-subtle">
             <div class="font-semibold kf-text-accent">Gelecek & Gidecek</div>
-            <div class="text-[11px] kf-text-muted mt-0.5">Beklenen alacakların ile yaklaşan fatura ve tekrarlayan sabit ödemelerin.</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Beklenen alacaklar, sabit/planlı ödemeler, abonelikler ve erken ödeme seçenekli <strong>Kredilerim</strong> bölümü.</div>
           </div>
           <div class="p-3 rounded-xl kf-subtle sm:col-span-2">
             <div class="font-semibold kf-text-accent">Yatırım & Ayarlar</div>
-            <div class="text-[11px] kf-text-muted mt-0.5">Altın, döviz, hisse/fon portföyünün kâr-zarar takibi; canlı döviz kurları, özel kategoriler ve Excel/JSON yedekleme.</div>
+            <div class="text-[11px] kf-text-muted mt-0.5">Gram, çeyrek, cumhuriyet ve bilezik dahil altın ile diğer yatırımların; canlı kurlar, 4 haneli PIN kilidi, yedekler ve <strong>Son Silinenler</strong>.</div>
           </div>
         </div>
       `
     },
     {
-      badge: '3 / 3 • Gizlilik & Güvenlik',
+      badge: '3 / 4 • Kredi, Taksit & Planlama',
+      icon: 'calendar-check',
+      title: 'Ödemeleri Kaçırma, Esnek Yönet',
+      subtitle: 'Taksitleri, erken ödemeleri ve ortak harcamaları yorulmadan takip et.',
+      body: `
+        <div class="space-y-2.5 text-xs">
+          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
+            <span class="p-1.5 rounded-lg kf-badge-accent shrink-0"><i data-lucide="landmark" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold">Kredilerim & Erken Ödeme Kolaylığı</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Masraf ve sigorta dahil toplam geri ödemeyi ve taksitlerini gör; indirimli veya erken ödemelerde daha düşük tutarla taksiti ilerlet.</div>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
+            <span class="p-1.5 rounded-lg kf-badge-emerald shrink-0"><i data-lucide="calendar-plus" class="w-4 h-4"></i></span>
+            <div>
+              <div class="font-semibold">Takvim Hatırlatıcıları & Ortak Harcama</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Ödeme günlerini 1 gün öncesine uyarı kurulu olarak telefon/Google takvimine aktar; ortak harcamalarda arkadaşından parça parça tahsilat al.</div>
+            </div>
+          </div>
+        </div>
+      `
+    },
+    {
+      badge: '4 / 4 • Gizlilik, PIN & Kurtarma',
       icon: 'shield-check',
-      title: 'Verilerin Tamamen Güvende ve Sana Özel',
+      title: 'Verilerin Güvende, Hatalar Geri Alınabilir',
       subtitle: 'İçin rahat olsun; finansal verilerin yalnızca senin kontrolünde.',
       body: `
         <div class="space-y-2.5 text-xs">
           <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
             <span class="p-1.5 rounded-lg kf-badge-emerald shrink-0"><i data-lucide="lock" class="w-4 h-4"></i></span>
             <div>
-              <div class="font-semibold">Banka Şifresi veya Kart Numarası Asla İstenmez</div>
-              <div class="text-[11px] kf-text-muted mt-0.5">DiJüzdan hiçbir bankana bağlanmaz; sadece senin girdiğin tutarlarla kendi özel bütçe defterini tutar.</div>
+              <div class="font-semibold">Banka Şifresi İstenmez & Ayrı Çalışma Alanları</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Hiçbir bankana bağlanmaz. <strong>Yerel Mod</strong> yalnızca cihazında kalır; <strong>Bulut Hesabında</strong> ise verilerine senden başka kimse erişemez.</div>
             </div>
           </div>
           <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
-            <span class="p-1.5 rounded-lg kf-badge-accent shrink-0"><i data-lucide="database" class="w-4 h-4"></i></span>
+            <span class="p-1.5 rounded-lg kf-badge-amber shrink-0"><i data-lucide="history" class="w-4 h-4"></i></span>
             <div>
-              <div class="font-semibold">Yerel Mod veya İzole Bulut Koruması</div>
-              <div class="text-[11px] kf-text-muted mt-0.5">Üyeliksiz <strong>Yerel Modda</strong> verilerin yalnızca kendi cihazında kalır. <strong>Bulut Hesabında</strong> ise satır bazlı güvenlik (RLS) ile verilerine senden başka hiç kimse erişemez.</div>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl kf-subtle flex items-start gap-2.5">
-            <span class="p-1.5 rounded-lg kf-badge-amber shrink-0"><i data-lucide="eye-off" class="w-4 h-4"></i></span>
-            <div>
-              <div class="font-semibold">Tek Dokunuşla Gizlilik Modu & Tam Kontrol</div>
-              <div class="text-[11px] kf-text-muted mt-0.5">Üst bardaki göz ikonuyla tüm tutarları anında <code>•••• ₺</code> şeklinde gizleyebilir, dilediğin an verilerini indirip kalıcı olarak silebilirsin.</div>
+              <div class="font-semibold">4 Haneli PIN, Gizlilik Gözü & Son Silinenler</div>
+              <div class="text-[11px] kf-text-muted mt-0.5">Uygulamayı 4 haneli PIN ile kilitle, göz ikonuyla tutarları gizle; hızlı <em>Geri Al</em> süresini kaçırırsan <strong>Ayarlar → Son Silinenler</strong>’den son 10 kaydı geri getir.</div>
             </div>
           </div>
         </div>
@@ -2569,7 +2652,6 @@ window.addEventListener('online', async () => {
   }
 });
 
-// Klavye kısayolları: N veya Ctrl+K ile Hızlı Ekle, Esc ile modal kapat
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName?.toLowerCase();
   const isInput = tag === 'input' || tag === 'textarea' || tag === 'select';
