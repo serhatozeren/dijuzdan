@@ -1,5 +1,5 @@
 /* =============================================================================
-   DiJüzdan v1.6.1 — Tasarım Sistemi ve 3-Modlu Tema (style.css)
+   DiJüzdan v1.6.2 — Tasarım Sistemi ve 3-Modlu Tema (style.css)
    Varsayılan: Sakin Krem (cream) | Koyu (dark) | Açık (light)
    ============================================================================= */
 
@@ -400,4 +400,10 @@ min-width: 52px;
 padding-left: 0.35rem;
 padding-right: 0.35rem;
 white-space: nowrap;
+}
+/* Mobilde input/select odaklanınca otomatik zoom yapılmasını engelle */
+@media (max-width: 767px) {
+  input, select, textarea {
+    font-size: 16px !important;
+  }
 }

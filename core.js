@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.1 — Çekirdek Motoru (core.js)
+// DiJüzdan v1.6.2 — Çekirdek Motoru (core.js)
 // Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
 // Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
 // Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma,

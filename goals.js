@@ -1,6 +1,7 @@
 // =============================================================================
-// DiJüzdan v1.6.1 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
-// Hedef oluşturma, döviz cinsinden birikim desteği, düzenleme, silme ve aktarımlar
+// DiJüzdan v1.6.2 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
+// Hedef oluşturma, döviz cinsinden birikim, özel işlem kuru & komisyon desteği,
+// sabitlenmiş TL nakit akışı kaydı ve zorunlu banka hesabı aktarımı
 // =============================================================================
 
 function buildSavingsGoalsHTML(metrics) {
@@ -79,7 +80,7 @@ function buildSavingsGoalsHTML(metrics) {
 
                 <div class="flex items-center gap-2 pt-1">
                   <button onclick="openGoalTransferModal('${g.id}', 'add')" class="flex-1 py-1.5 px-2.5 rounded-lg kf-btn-primary text-xs font-semibold">+ Para Aktar</button>
-                  ${curr > 0 ? `<button onclick="openGoalTransferModal('${g.id}', 'withdraw')" class="py-1.5 px-2.5 rounded-lg kf-btn-ghost text-xs font-semibold">Çek</button>` : ''}
+                  ${curr > 0 ? `<button onclick="openGoalTransferModal('${g.id}', 'withdraw')" class="py-1.5 px-2.5 rounded-lg kf-btn-ghost text-xs font-semibold">${isForeign ? 'Bozdur / Çek' : 'Çek'}</button>` : ''}
                 </div>
               </div>
             `;
@@ -217,16 +218,18 @@ function openGoalTransferModal(goalId, direction = 'add') {
   if (!goal) return;
   const isAdd = direction === 'add';
   const currCode = goal.currency || 'TRY';
+  const isForeign = currCode !== 'TRY';
+  const liveRate = getCurrencyRate(currCode);
   const sym = getCurrencySymbol(currCode);
   const banks = appState.data.bankAccounts || [];
   const remaining = Math.max(0, (Number(goal.targetAmount) || 0) - (Number(goal.currentAmount) || 0));
   const root = document.getElementById('modal-root');
 
   root.innerHTML = `
-    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl my-auto">
         <div class="flex items-center justify-between mb-3">
-          <h3 class="font-bold text-lg">${escapeHTML(goal.name)} — ${isAdd ? 'Para Aktar' : 'Kumbaradan Çek'}</h3>
+          <h3 class="font-bold text-lg">${escapeHTML(goal.name)} — ${isAdd ? 'Para Aktar' : isForeign ? 'Döviz Bozdur / Çek' : 'Kumbaradan Çek'}</h3>
           <button onclick="closeModal()" class="p-1.5 kf-text-muted">✕</button>
         </div>
         <div class="p-3 rounded-xl kf-subtle text-xs flex items-center justify-between mb-4">
@@ -236,16 +239,32 @@ function openGoalTransferModal(goalId, direction = 'add') {
 
         <form onsubmit="submitGoalTransfer(event, '${goal.id}', '${direction}')" class="space-y-3.5">
           <div>
-            <label class="block text-xs kf-text-sec mb-1">Tutar (${escapeHTML(currCode)} / ${escapeHTML(sym)}) — Hesap Makinesi Destekli</label>
-            <input id="gt-amount" type="text" required placeholder="${isAdd && remaining > 0 ? remaining.toFixed(0) : '100'}" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
-            ${currCode !== 'TRY' ? `<div class="text-[11px] kf-text-muted mt-1">Güncel kur: 1 ${escapeHTML(currCode)} = ${getCurrencyRate(currCode).toLocaleString('tr-TR')} ₺</div>` : ''}
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs kf-text-sec">Tutar (${escapeHTML(currCode)} / ${escapeHTML(sym)})</label>
+              ${!isAdd ? `<button type="button" onclick="document.getElementById('gt-amount').value='${goal.currentAmount}'; updateGoalTransferPreview('${goal.id}', '${direction}');" class="text-[10px] font-semibold kf-text-accent hover:underline">Tümü</button>` : ''}
+            </div>
+            <input id="gt-amount" type="text" required placeholder="${isAdd && remaining > 0 ? remaining.toFixed(0) : '100'}" oninput="updateGoalTransferPreview('${goal.id}', '${direction}')" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
           </div>
+
+          ${isForeign ? `
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs kf-text-sec mb-1">${isAdd ? 'Alış Kuru (₺)' : 'Bozdurma Kuru (₺)'}</label>
+                <input id="gt-rate" type="text" required value="${liveRate}" oninput="updateGoalTransferPreview('${goal.id}', '${direction}')" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+              </div>
+              <div>
+                <label class="block text-xs kf-text-sec mb-1">Komisyon / Vergi (₺)</label>
+                <input id="gt-fee" type="text" value="0" placeholder="0" oninput="updateGoalTransferPreview('${goal.id}', '${direction}')" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+              </div>
+            </div>
+            <div id="gt-fx-preview" class="p-3 rounded-xl kf-subtle text-xs space-y-1"></div>
+          ` : ''}
 
           <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
             <input id="gt-sync-cash" type="checkbox" checked onchange="document.getElementById('gt-bank-wrap')?.classList.toggle('hidden', !this.checked)" class="mt-0.5 w-4 h-4 rounded shrink-0" />
             <div class="text-xs">
-              <div class="font-semibold">${isAdd ? 'Kasadan / Banka Hesabından Düş' : 'Kasaya / Banka Hesabına Geri Ekle'}</div>
-              <div class="kf-text-muted mt-0.5">Günlük Akış'a kumbara kaydı düşer ve seçtiğin hesabın bakiyesini güncel kurla günceller (Toplam Varlığın değişmez).</div>
+              <div class="font-semibold">${isAdd ? 'Banka Hesabından Düş' : 'Banka Hesabına Aktar'}</div>
+              <div class="kf-text-muted mt-0.5">Günlük Akış'a sabit TL tutarıyla kayıt düşer; ileride kurlar güncellense de bu geçmiş işlem değişmez.</div>
             </div>
           </label>
 
@@ -262,13 +281,55 @@ function openGoalTransferModal(goalId, direction = 'add') {
 
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
-            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">${isAdd ? 'Kumbaraya Aktar' : 'Kumbaradan Çek'}</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">${isAdd ? 'Kumbaraya Aktar' : isForeign ? 'Bozdur & Aktar' : 'Kumbaradan Çek'}</button>
           </div>
         </form>
       </div>
     </div>
   `;
+
+  if (isForeign) updateGoalTransferPreview(goal.id, direction);
   setTimeout(() => document.getElementById('gt-amount')?.focus(), 30);
+}
+
+function updateGoalTransferPreview(goalId, direction) {
+  const box = document.getElementById('gt-fx-preview');
+  const goal = (appState.data.savingsGoals || []).find((g) => g.id === goalId);
+  if (!box || !goal) return;
+
+  const isAdd = direction === 'add';
+  const currCode = goal.currency || 'TRY';
+  const rawAmt = evaluateMathExpression(document.getElementById('gt-amount')?.value) || 0;
+  const amount = isAdd ? Math.max(0, rawAmt) : Math.min(Math.max(0, rawAmt), Number(goal.currentAmount) || 0);
+  const rate = Math.max(0, evaluateMathExpression(document.getElementById('gt-rate')?.value) || 0);
+  const fee = Math.max(0, evaluateMathExpression(document.getElementById('gt-fee')?.value) || 0);
+
+  if (amount <= 0 || rate <= 0) {
+    box.innerHTML = `<span class="kf-text-muted">Tutar ve kur girdiğinde hesabına yansıyacak net TL tutarı burada görünür.</span>`;
+    return;
+  }
+
+  const baseTRY = Math.round(amount * rate * 100) / 100;
+  const netTRY = isAdd
+    ? Math.round((baseTRY + fee) * 100) / 100
+    : Math.max(0, Math.round((baseTRY - fee) * 100) / 100);
+
+  box.innerHTML = `
+    <div class="flex justify-between items-center">
+      <span class="kf-text-muted">${formatMoney(amount, currCode, true)} × ${rate.toLocaleString('tr-TR')} ₺:</span>
+      <span class="font-mono-num">${formatMoney(baseTRY, 'TRY', true)}</span>
+    </div>
+    ${fee > 0 ? `
+      <div class="flex justify-between items-center">
+        <span class="kf-text-muted">Komisyon / Vergi:</span>
+        <span class="font-mono-num kf-text-amber">${isAdd ? '+' : '-'}${formatMoney(fee, 'TRY', true)}</span>
+      </div>
+    ` : ''}
+    <div class="flex justify-between items-center border-t kf-divider pt-1.5 mt-1">
+      <span class="font-semibold">${isAdd ? 'Hesabından Çıkacak Net:' : 'Hesabına Geçecek Net:'}</span>
+      <strong class="font-mono-num text-sm ${isAdd ? 'kf-text-danger' : 'kf-text-emerald'}">${formatMoney(netTRY, 'TRY', true)}</strong>
+    </div>
+  `;
 }
 
 function submitGoalTransfer(e, goalId, direction) {
@@ -282,7 +343,19 @@ function submitGoalTransfer(e, goalId, direction) {
 
   const isAdd = direction === 'add';
   const currCode = goal.currency || 'TRY';
-  const rate = getCurrencyRate(currCode);
+  const isForeign = currCode !== 'TRY';
+  const rate = isForeign
+    ? evaluateMathExpression(document.getElementById('gt-rate')?.value)
+    : 1;
+  const feeTRY = isForeign
+    ? Math.max(0, evaluateMathExpression(document.getElementById('gt-fee')?.value) || 0)
+    : 0;
+
+  if (isForeign && (!rate || rate <= 0)) {
+    showToast('Lütfen geçerli bir işlem kuru gir.', 'warning');
+    return;
+  }
+
   const curr = Number(goal.currentAmount) || 0;
   const effectiveAmount = isAdd ? amount : Math.min(amount, curr);
   if (effectiveAmount <= 0) {
@@ -298,26 +371,41 @@ function submitGoalTransfer(e, goalId, direction) {
     return;
   }
 
+  const baseTRY = Math.round(effectiveAmount * rate * 100) / 100;
+  const netTRY = isAdd
+    ? Math.round((baseTRY + feeTRY) * 100) / 100
+    : Math.max(0, Math.round((baseTRY - feeTRY) * 100) / 100);
+
   pushUndoSnapshot();
 
   goal.currentAmount = Math.round((curr + (isAdd ? effectiveAmount : -effectiveAmount)) * 100) / 100;
 
-  if (syncCash) {
+  if (syncCash && netTRY > 0) {
+    const fxDetail = isForeign
+      ? `${formatMoney(effectiveAmount, currCode, true)} × ${rate.toLocaleString('tr-TR')} ₺${feeTRY > 0 ? ` (${isAdd ? '+' : '-'}${formatMoney(feeTRY, 'TRY', true)} komisyon)` : ''}`
+      : isAdd
+      ? 'Birikim hedefine aktarıldı'
+      : 'Birikim hedefinden çekildi';
+
     const tx = {
       id: uid(),
       kind: isAdd ? 'expense' : 'income',
       status: 'realized',
-      title: isAdd ? `${goal.name} (Kumbara Aktarımı)` : `${goal.name} (Kumbaradan Çekim)`,
-      amount: effectiveAmount,
-      currency: currCode,
-      rateToTRY: rate,
+      title: isAdd
+        ? `${goal.name} (Kumbara Aktarımı)`
+        : isForeign
+        ? `${goal.name} (Döviz Bozdurma)`
+        : `${goal.name} (Kumbaradan Çekim)`,
+      amount: netTRY,
+      currency: 'TRY',
+      rateToTRY: 1,
       date: getTodayISO(),
       category: isAdd ? 'Diğer' : 'Diğer Gelir',
       bankAccountId: bankId,
       goalId: goal.id,
       goalDelta: isAdd ? effectiveAmount : -effectiveAmount,
       tags: ['kumbara'],
-      note: isAdd ? 'Birikim hedefine aktarıldı' : 'Birikim hedefinden çekildi'
+      note: fxDetail
     };
     appState.data.transactions.unshift(tx);
     applyTxToBankBalance(tx, 1);
@@ -328,8 +416,8 @@ function submitGoalTransfer(e, goalId, direction) {
   renderApp();
   showToast(
     isAdd
-      ? `${formatMoney(effectiveAmount, currCode)} "${goal.name}" kumbarasına aktarıldı!`
-      : `${formatMoney(effectiveAmount, currCode)} "${goal.name}" kumbarasından çekildi.`,
+      ? `${formatMoney(effectiveAmount, currCode)} "${goal.name}" kumbarasına aktarıldı${isForeign && syncCash ? ` (${formatMoney(netTRY, 'TRY', true)})` : ''}!`
+      : `${formatMoney(effectiveAmount, currCode)} "${goal.name}" kumbarasından çekildi${isForeign && syncCash ? ` (${formatMoney(netTRY, 'TRY', true)})` : ''}.`,
     'success',
     { allowUndo: true }
   );

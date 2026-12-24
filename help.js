@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.1 — Rehber, Yardım & S.S.S. (FAQ) Modülü (help.js)
+// DiJüzdan v1.6.2 — Rehber, Yardım & S.S.S. (FAQ) Modülü (help.js)
 // Sekme rehberi, pratik kullanım ipuçları, arama destekli Sıkça Sorulan Sorular
 // =============================================================================
 
