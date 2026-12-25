@@ -246,6 +246,11 @@ function openGoalTransferModal(goalId, direction = 'add') {
             <input id="gt-amount" type="text" required placeholder="${isAdd && remaining > 0 ? remaining.toFixed(0) : '100'}" oninput="updateGoalTransferPreview('${goal.id}', '${direction}')" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
           </div>
 
+          <div>
+            <label class="block text-xs kf-text-sec mb-1">İşlem Tarihi</label>
+            <input id="gt-date" type="date" required value="${getTodayISO()}" class="w-full px-3 py-2 text-sm kf-input" />
+          </div>
+
           ${isForeign ? `
             <div class="grid grid-cols-2 gap-2.5">
               <div>
@@ -376,9 +381,9 @@ function submitGoalTransfer(e, goalId, direction) {
     ? Math.round((baseTRY + feeTRY) * 100) / 100
     : Math.max(0, Math.round((baseTRY - feeTRY) * 100) / 100);
 
-  pushUndoSnapshot();
+  const txDate = document.getElementById('gt-date')?.value || getTodayISO();
 
-  goal.currentAmount = Math.round((curr + (isAdd ? effectiveAmount : -effectiveAmount)) * 100) / 100;
+  pushUndoSnapshot();
 
   if (syncCash && netTRY > 0) {
     const fxDetail = isForeign
@@ -399,7 +404,7 @@ function submitGoalTransfer(e, goalId, direction) {
       amount: netTRY,
       currency: 'TRY',
       rateToTRY: 1,
-      date: getTodayISO(),
+      date: txDate,
       category: isAdd ? 'Diğer' : 'Diğer Gelir',
       bankAccountId: bankId,
       goalId: goal.id,
@@ -409,6 +414,8 @@ function submitGoalTransfer(e, goalId, direction) {
     };
     appState.data.transactions.unshift(tx);
     applyTxToBankBalance(tx, 1);
+  } else {
+    goal.currentAmount = Math.round((curr + (isAdd ? effectiveAmount : -effectiveAmount)) * 100) / 100;
   }
 
   persist();

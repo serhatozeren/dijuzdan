@@ -854,10 +854,13 @@ function applyTxToBankBalance(tx, sign = 1) {
     }
   }
 
-  if (sign === -1 && tx.goalId && tx.goalDelta) {
+  if (tx.goalId && tx.goalDelta) {
     const goal = (appState.data.savingsGoals || []).find((g) => g.id === tx.goalId);
     if (goal) {
-      goal.currentAmount = Math.max(0, Math.round(((Number(goal.currentAmount) || 0) - Number(tx.goalDelta)) * 100) / 100);
+      goal.currentAmount = Math.max(
+        0,
+        Math.round(((Number(goal.currentAmount) || 0) + Number(tx.goalDelta) * sign) * 100) / 100
+      );
     }
   }
 
