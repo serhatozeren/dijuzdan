@@ -335,7 +335,12 @@ function renderDashboard(container, metrics) {
   const monthlyInsightsHTML = buildMonthlyInsightsHTML(selMonth, catList, totalCatTRY);
   const savingsSectionHTML = typeof buildSavingsGoalsHTML === 'function' ? buildSavingsGoalsHTML(metrics) : '';
 
-  // Opsiyonel Banka Hesapları Modülü (+ Transfer Butonu)
+  // Opsiyonel Banka Hesapları Modülü (+ Transfer, Bakiyeye Göre Sırala & Boşları Gizle)
+  const visibleBanks = settings.hideEmptyBanks
+    ? bankAccounts.filter((b) => Math.abs(Number(b.balance) || 0) > 0.005)
+    : bankAccounts;
+  const hiddenEmptyCount = bankAccounts.length - visibleBanks.length;
+
   const bankSectionHTML = settings.showBankAccounts
     ? `
       <div class="kf-card p-5">
@@ -344,7 +349,7 @@ function renderDashboard(container, metrics) {
             <span class="p-2 rounded-xl kf-badge-accent"><i data-lucide="landmark" class="w-4 h-4"></i></span>
             <div>
               <h3 class="font-semibold text-sm sm:text-base">Banka Hesaplarım</h3>
-              <p class="text-xs kf-text-muted">Toplam: <strong class="font-mono-num">${fmtDisplay(metrics.banksTotalTRY)}</strong></p>
+              <p class="text-xs kf-text-muted">Toplam: <strong class="font-mono-num">${fmtDisplay(metrics.banksTotalTRY)}</strong>${hiddenEmptyCount > 0 ? ` <span class="opacity-75">(${hiddenEmptyCount} boş hesap gizli)</span>` : ''}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2.5">
@@ -352,7 +357,16 @@ function renderDashboard(container, metrics) {
               <input type="checkbox" ${settings.syncCashWithBanks ? 'checked' : ''} onchange="toggleSyncCashWithBanks(this.checked)" class="w-3.5 h-3.5 rounded" />
               <span>Kasayla eşitle</span>
             </label>
+            ${bankAccounts.length > 0 ? `
+              <label class="flex items-center gap-1.5 text-xs kf-text-sec cursor-pointer select-none">
+                <input type="checkbox" ${settings.hideEmptyBanks ? 'checked' : ''} onchange="toggleHideEmptyBanks(this.checked)" class="w-3.5 h-3.5 rounded" />
+                <span>Boşları gizle</span>
+              </label>
+            ` : ''}
             ${bankAccounts.length >= 2 ? `
+              <button onclick="sortBankAccountsByBalance()" class="px-2.5 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold flex items-center gap-1" title="Bakiyesi yüksek olanları en başa al">
+                <i data-lucide="arrow-down-wide-narrow" class="w-3.5 h-3.5"></i> <span class="hidden sm:inline">Bakiyeye Göre</span>
+              </button>
               <button onclick="openQuickAddModal(null, 'transfer')" class="px-3 py-1.5 rounded-xl kf-btn-ghost text-xs font-semibold flex items-center gap-1.5">
                 <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i> Transfer
               </button>
@@ -363,19 +377,38 @@ function renderDashboard(container, metrics) {
           </div>
         </div>
 
-        ${bankAccounts.length === 0 ? '<p class="text-xs kf-text-muted py-3 text-center">Henüz banka hesabı eklenmedi.</p>' : `
+        ${bankAccounts.length === 0 ? '<p class="text-xs kf-text-muted py-3 text-center">Henüz banka hesabı eklenmedi.</p>' : visibleBanks.length === 0 ? '<p class="text-xs kf-text-muted py-3 text-center">Bakiyesi olan hesap bulunmuyor. Tümünü görmek için "Boşları gizle" tikini kaldırabilirsin.</p>' : `
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            ${bankAccounts.map((b) => `
-              <div class="p-3.5 rounded-xl kf-subtle flex flex-col justify-between gap-2.5">
+            ${visibleBanks.map((b) => {
+              const realIdx = bankAccounts.findIndex((x) => x.id === b.id);
+              const isFirst = realIdx <= 0;
+              const isLast = realIdx >= bankAccounts.length - 1;
+              return `
+              <div
+                draggable="true"
+                data-bank-id="${b.id}"
+                ondragstart="onBankDragStart(event, '${b.id}')"
+                ondragover="onBankDragOver(event)"
+                ondragleave="onBankDragLeave(event)"
+                ondrop="onBankDrop(event, '${b.id}')"
+                ondragend="onBankDragEnd(event)"
+                class="p-3.5 rounded-xl kf-subtle flex flex-col justify-between gap-2.5 cursor-grab active:cursor-grabbing transition-opacity"
+                title="Sıralamak için sürükleyip başka bir hesabın üzerine bırak"
+              >
                 <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <i data-lucide="grip-vertical" class="hidden sm:block w-3.5 h-3.5 kf-text-muted shrink-0 opacity-60"></i>
                     <span class="w-2.5 h-8 rounded-full shrink-0" style="background-color: ${b.color || '#0f766e'}"></span>
                     <div class="min-w-0">
                       <div class="font-semibold text-sm leading-tight truncate">${escapeHTML(b.name)}</div>
                       <div class="text-[11px] kf-text-muted truncate">${escapeHTML(b.type || 'Vadesiz')}</div>
                     </div>
                   </div>
-                  <div class="flex items-center gap-1 shrink-0">
+                  <div class="flex items-center gap-0.5 shrink-0">
+                    ${bankAccounts.length >= 2 ? `
+                      <button onclick="moveBankAccount('${b.id}', -1)" ${isFirst ? 'disabled' : ''} class="sm:hidden p-1.5 rounded-lg kf-text-muted hover:opacity-80 disabled:opacity-25" title="Yukarı / Sola Taşı"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
+                      <button onclick="moveBankAccount('${b.id}', 1)" ${isLast ? 'disabled' : ''} class="sm:hidden p-1.5 rounded-lg kf-text-muted hover:opacity-80 disabled:opacity-25" title="Aşağı / Sağa Taşı"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
+                    ` : ''}
                     <button onclick="openBankAccountModal('${b.id}')" class="p-1.5 rounded-lg kf-text-sec hover:opacity-80" title="Düzenle"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                     <button onclick="deleteBankAccount('${b.id}')" class="p-1.5 rounded-lg kf-text-danger hover:opacity-80" title="Sil"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                   </div>
@@ -385,7 +418,8 @@ function renderDashboard(container, metrics) {
                   <span class="text-[10px] px-2 py-0.5 rounded-md kf-badge-accent font-semibold">${escapeHTML(b.currency)}</span>
                 </div>
               </div>
-            `).join('')}
+            `;
+            }).join('')}
           </div>
         `}
       </div>
@@ -418,25 +452,27 @@ function renderDashboard(container, metrics) {
     })
     .join('');
 
-  // Akıcı İnteraktif SVG Donut Grafiği
+  // Akıcı İnteraktif SVG Donut Grafiği (Gerçek SVG yayları — kusursuz hover algılama)
   let cumPct = 0;
   const donutSlicesHTML = catList
     .map((c, idx) => {
       const share = totalCatTRY > 0 ? c.valueTRY / totalCatTRY : 0;
-      const dash = share * 251.2;
-      const off = -cumPct * 251.2;
-      cumPct += share;
+      if (share <= 0) return '';
+      const startFrac = cumPct;
+      const endFrac = cumPct + share;
+      cumPct = endFrac;
       const sliceColor = getCategoryColor(c.name, idx);
+      const dPath = buildDonutArcPath(60, 60, 40, startFrac, endFrac);
       return `
-        <circle
-          class="donut-slice"
+        <path
+          class="donut-slice cursor-pointer"
           data-donut-idx="${idx}"
-          cx="60" cy="60" r="40"
-          fill="transparent"
+          d="${dPath}"
+          fill="none"
           stroke="${sliceColor}"
           stroke-width="16"
-          stroke-dasharray="${dash} 251.2"
-          stroke-dashoffset="${off}"
+          pointer-events="stroke"
+          onclick="openCategoryInDailyFlow(${idx})"
           onmouseenter="onDonutHover(event, 'cat', ${idx})"
           onmousemove="moveGlassTooltip(event)"
           onmouseleave="onDonutLeave('cat')"
@@ -448,6 +484,7 @@ function renderDashboard(container, metrics) {
   window.__dashMonths12 = months12;
   window.__dashCatList = catList;
   window.__dashCatTotal = totalCatTRY;
+  window.__dashSelMonthKey = selMonth.key;
 
   const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
   const totalDebtTRY = (metrics.totalCardDebtTRY || 0) + (metrics.totalLoanDebtTRY || 0);
@@ -559,7 +596,7 @@ function renderDashboard(container, metrics) {
         <!-- KATEGORİ DAĞILIMI -->
         <div class="lg:col-span-5 kf-card p-5 flex flex-col">
           <h3 class="font-semibold text-base mb-0.5">Kategori Dağılımı</h3>
-          <p class="text-xs kf-text-muted mb-4">${selMonth.fullLabel} • Dilimlerin veya satırların üzerine gel</p>
+          <p class="text-xs kf-text-muted mb-4">${selMonth.fullLabel} • Detay için dilime veya satıra tıkla</p>
 
           ${catList.length === 0 ? '<div class="flex-1 flex items-center justify-center text-sm kf-text-muted py-10">Bu ay gerçekleşen gider kaydı yok.</div>' : `
             <div class="relative flex items-center justify-center my-2 mb-5">
@@ -577,10 +614,12 @@ function renderDashboard(container, metrics) {
                 return `
                   <div
                     data-legend-idx="${idx}"
+                    onclick="openCategoryInDailyFlow(${idx})"
                     onmouseenter="onDonutHover(event, 'cat', ${idx})"
                     onmousemove="moveGlassTooltip(event)"
                     onmouseleave="onDonutLeave('cat')"
                     class="donut-legend-row p-1.5 rounded-lg space-y-1 cursor-pointer"
+                    title="Günlük Akış'ta bu kategoriyi filtrele"
                   >
                     <div class="flex items-center justify-between text-xs gap-2">
                       <div class="flex items-center gap-2 min-w-0">
@@ -1332,4 +1371,127 @@ function onDonutLeave(scope) {
       <span class="${formatted.sizeClass} font-bold font-mono-num mt-0.5 leading-tight">${formatted.text}</span>
     `;
   }
+}
+
+function buildDonutArcPath(cx, cy, r, startFrac, endFrac) {
+  const span = Math.max(0, Math.min(1, endFrac - startFrac));
+  if (span >= 0.9999) {
+    return `M ${cx + r} ${cy} A ${r} ${r} 0 1 1 ${cx - r} ${cy} A ${r} ${r} 0 1 1 ${cx + r} ${cy}`;
+  }
+  const startRad = startFrac * 2 * Math.PI;
+  const endRad = endFrac * 2 * Math.PI;
+  const x1 = (cx + r * Math.cos(startRad)).toFixed(3);
+  const y1 = (cy + r * Math.sin(startRad)).toFixed(3);
+  const x2 = (cx + r * Math.cos(endRad)).toFixed(3);
+  const y2 = (cy + r * Math.sin(endRad)).toFixed(3);
+  const largeArc = span > 0.5 ? 1 : 0;
+  return `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
+}
+
+
+
+// =============================================================================
+// BANKA HESAPLARI SÜRÜKLE-BIRAK (DRAG & DROP) SIRALAMA
+// =============================================================================
+function onBankDragStart(e, bankId) {
+  window.__draggedBankId = bankId;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', bankId);
+  }
+  if (e.currentTarget) e.currentTarget.style.opacity = '0.45';
+}
+
+function onBankDragOver(e) {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  if (e.currentTarget) {
+    e.currentTarget.style.outline = '2px dashed var(--accent-primary)';
+    e.currentTarget.style.outlineOffset = '2px';
+  }
+}
+
+function onBankDragLeave(e) {
+  if (e.currentTarget) {
+    e.currentTarget.style.outline = '';
+    e.currentTarget.style.outlineOffset = '';
+  }
+}
+
+function onBankDrop(e, targetBankId) {
+  e.preventDefault();
+  if (e.currentTarget) {
+    e.currentTarget.style.outline = '';
+    e.currentTarget.style.outlineOffset = '';
+  }
+  const draggedId = window.__draggedBankId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : null);
+  window.__draggedBankId = null;
+  if (!draggedId || draggedId === targetBankId) return;
+
+  const list = appState.data.bankAccounts || [];
+  const fromIdx = list.findIndex((b) => b.id === draggedId);
+  const toIdx = list.findIndex((b) => b.id === targetBankId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+  const [moved] = list.splice(fromIdx, 1);
+  list.splice(toIdx, 0, moved);
+  persist();
+  renderApp();
+}
+
+function onBankDragEnd(e) {
+  window.__draggedBankId = null;
+  if (e.currentTarget) {
+    e.currentTarget.style.opacity = '';
+    e.currentTarget.style.outline = '';
+    e.currentTarget.style.outlineOffset = '';
+  }
+}
+
+
+function toggleHideEmptyBanks(checked) {
+  appState.data.settings.hideEmptyBanks = Boolean(checked);
+  persist();
+  renderApp();
+}
+
+function sortBankAccountsByBalance() {
+  const list = appState.data.bankAccounts || [];
+  if (list.length < 2) return;
+  list.sort((a, b) => {
+    const valA = (Number(a.balance) || 0) * getCurrencyRate(a.currency || 'TRY');
+    const valB = (Number(b.balance) || 0) * getCurrencyRate(b.currency || 'TRY');
+    return valB - valA;
+  });
+  persist();
+  renderApp();
+  showToast('Banka hesapları bakiyeye göre sıralandı.');
+}
+
+function moveBankAccount(bankId, delta) {
+  const list = appState.data.bankAccounts || [];
+  const idx = list.findIndex((b) => b.id === bankId);
+  const targetIdx = idx + delta;
+  if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
+  const [moved] = list.splice(idx, 1);
+  list.splice(targetIdx, 0, moved);
+  persist();
+  renderApp();
+}
+
+function openCategoryInDailyFlow(catIdx) {
+  const item = window.__dashCatList?.[catIdx];
+  if (!item) return;
+  const monthKey = window.__dashSelMonthKey || getMonthKey(getTodayISO());
+  const [y, m] = monthKey.split('-').map(Number);
+
+  hideGlassTooltip();
+  appState.activeTab = 'flow';
+  appState.flowGranularity = 'month';
+  appState.flowCursor = new Date(y, m - 1, 15);
+  appState.flowSelectedDay = null;
+  appState.flowTypeFilter = 'expense';
+  appState.flowActiveTag = null;
+  appState.flowSearch = item.name;
+  renderApp();
 }

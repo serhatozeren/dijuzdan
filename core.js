@@ -570,6 +570,7 @@ function createSampleData() {
     startingCashTRY: 6500,
     showBankAccounts: true,
     syncCashWithBanks: true,
+    hideEmptyBanks: false,
     showSavingsGoals: true,
     showNetWorthTimeline: true,
     showLoans: true,
@@ -627,6 +628,7 @@ function normalizeData(parsed) {
       startingCashTRY: Number(parsed.settings?.startingCashTRY || 0),
       showBankAccounts: parsed.settings?.showBankAccounts !== false,
       syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false,
+      hideEmptyBanks: Boolean(parsed.settings?.hideEmptyBanks),
       showSavingsGoals: parsed.settings?.showSavingsGoals !== false,
       showNetWorthTimeline: parsed.settings?.showNetWorthTimeline !== false,
       showLoans: parsed.settings?.showLoans !== false,
@@ -823,14 +825,17 @@ function applyTxToBankBalance(tx, sign = 1) {
   const amountTRY = getAmountTRY(tx);
 
   if (tx.kind === 'transfer') {
+    const rate = tx.currency === 'TRY' ? 1 : (tx.rateToTRY || getCurrencyRate(tx.currency) || 1);
+    const baseTRY = Math.round((Number(tx.amount) || 0) * rate * 100) / 100;
+    const feeTRY = Math.max(0, Number(tx.bankFeeTRY) || 0);
     const fromBank = appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId);
     const toBank = appState.data.bankAccounts.find((b) => b.id === tx.toBankAccountId);
     if (fromBank) {
-      const fromDelta = convertFromTRY(amountTRY, fromBank.currency) * -1 * sign;
+      const fromDelta = convertFromTRY(baseTRY + feeTRY, fromBank.currency) * -1 * sign;
       fromBank.balance = Math.round((Number(fromBank.balance) + fromDelta) * 100) / 100;
     }
     if (toBank) {
-      const toDelta = convertFromTRY(amountTRY, toBank.currency) * 1 * sign;
+      const toDelta = convertFromTRY(baseTRY, toBank.currency) * 1 * sign;
       toBank.balance = Math.round((Number(toBank.balance) + toDelta) * 100) / 100;
     }
     return;
@@ -896,7 +901,12 @@ function computeMetrics() {
   const paidSubTitlesThisMonth = new Set();
 
   transactions.forEach((tx) => {
-    if (tx.kind === 'transfer') return;
+    if (tx.kind === 'transfer') {
+      if (tx.status === 'realized' && Number(tx.bankFeeTRY) > 0) {
+        realizedExpenseTRY += Math.max(0, Number(tx.bankFeeTRY) || 0);
+      }
+      return;
+    }
     const valTRY = getAmountTRY(tx);
     const txMonth = getMonthKey(tx.date);
     if (tx.status === 'realized' && tx.kind === 'income') {

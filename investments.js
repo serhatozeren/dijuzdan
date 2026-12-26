@@ -60,10 +60,14 @@ function renderInvestments(container) {
           ${pieList
             .map((item, idx) => {
               const p = item.val / val;
-              const dash = p * 251.2;
-              const off = -cum * 251.2;
-              cum += p;
-              return `<circle class="donut-slice" data-donut-idx="${idx}" cx="60" cy="60" r="40" fill="transparent" stroke="${CHART_COLORS[idx % CHART_COLORS.length]}" stroke-width="16" stroke-dasharray="${dash} 251.2" stroke-dashoffset="${off}" onmouseenter="onDonutHover(event, 'inv', ${idx})" onmousemove="moveGlassTooltip(event)" onmouseleave="onDonutLeave('inv')" />`;
+              if (p <= 0) return '';
+              const startFrac = cum;
+              const endFrac = cum + p;
+              cum = endFrac;
+              const dPath = typeof buildDonutArcPath === 'function'
+                ? buildDonutArcPath(60, 60, 40, startFrac, endFrac)
+                : '';
+              return `<path class="donut-slice cursor-pointer" data-donut-idx="${idx}" d="${dPath}" fill="none" stroke="${CHART_COLORS[idx % CHART_COLORS.length]}" stroke-width="16" pointer-events="stroke" onmouseenter="onDonutHover(event, 'inv', ${idx})" onmousemove="moveGlassTooltip(event)" onmouseleave="onDonutLeave('inv')" />`;
             })
             .join('')}
         </svg>
@@ -286,6 +290,17 @@ function openSellInvestmentModal(invId) {
             </div>
           </div>
 
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">İşlem Tarihi</label>
+              <input id="sell-inv-date" type="date" required value="${getTodayISO()}" class="w-full px-3 py-2 text-sm kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Komisyon / Vergi (₺)</label>
+              <input id="sell-inv-fee" type="text" value="0" placeholder="0" oninput="updateSellInvPreview('${inv.id}')" class="w-full px-3 py-2 text-sm font-mono-num kf-input" />
+            </div>
+          </div>
+
           <div id="sell-inv-preview" class="p-3.5 rounded-xl kf-subtle space-y-1.5 text-xs"></div>
 
           <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
@@ -326,16 +341,28 @@ function updateSellInvPreview(invId) {
 
   const qty = Math.max(0, evaluateMathExpression(document.getElementById('sell-inv-qty')?.value) || 0);
   const price = Math.max(0, evaluateMathExpression(document.getElementById('sell-inv-price')?.value) || 0);
-  const totalTRY = qty * price;
+  const feeTRY = Math.max(0, evaluateMathExpression(document.getElementById('sell-inv-fee')?.value) || 0);
+  const grossTRY = qty * price;
+  const netTRY = Math.max(0, grossTRY - feeTRY);
   const costTRY = qty * (Number(inv.avgCost) || 0);
-  const profitTRY = totalTRY - costTRY;
+  const profitTRY = netTRY - costTRY;
   const profitPct = costTRY > 0 ? (profitTRY / costTRY) * 100 : 0;
   const overLimit = qty > Number(inv.quantity) + 0.000001;
 
   el.innerHTML = `
+    ${feeTRY > 0 ? `
+      <div class="flex justify-between items-center">
+        <span class="kf-text-muted">Brüt Satış Tutarı:</span>
+        <span class="font-mono-num">${fmtDisplay(grossTRY)}</span>
+      </div>
+      <div class="flex justify-between items-center">
+        <span class="kf-text-muted">Komisyon / Vergi:</span>
+        <span class="font-mono-num kf-text-amber">-${fmtDisplay(feeTRY)}</span>
+      </div>
+    ` : ''}
     <div class="flex justify-between items-center">
-      <span class="kf-text-muted">Eline Geçecek Tutar:</span>
-      <strong class="font-mono-num text-sm kf-text-accent">${fmtDisplay(totalTRY)}</strong>
+      <span class="kf-text-muted">Eline Geçecek Net:</span>
+      <strong class="font-mono-num text-sm kf-text-accent">${fmtDisplay(netTRY)}</strong>
     </div>
     <div class="flex justify-between items-center">
       <span class="kf-text-muted">Gerçekleşen Kâr / Zarar:</span>
@@ -370,8 +397,11 @@ function submitSellInvestment(e, invId) {
     showToast('Satış tutarını aktarmak için bir banka hesabı seçmelisin.', 'warning');
     return;
   }
-  const totalProceedsTRY = Math.round(sellQty * sellPrice * 100) / 100;
-  const realizedProfitTRY = Math.round((sellPrice - (Number(inv.avgCost) || 0)) * sellQty * 100) / 100;
+  const sellFeeTRY = Math.max(0, Math.round((evaluateMathExpression(document.getElementById('sell-inv-fee')?.value) || 0) * 100) / 100);
+  const sellDate = document.getElementById('sell-inv-date')?.value || getTodayISO();
+  const grossProceedsTRY = Math.round(sellQty * sellPrice * 100) / 100;
+  const totalProceedsTRY = Math.max(0, Math.round((grossProceedsTRY - sellFeeTRY) * 100) / 100);
+  const realizedProfitTRY = Math.round((totalProceedsTRY - (Number(inv.avgCost) || 0) * sellQty) * 100) / 100;
   const goldSub = inv.type === 'Altın' ? inferGoldSubtype(inv) : null;
   const unitSuffix = goldSub ? ` ${goldSub.unit}` : ' adet';
 
@@ -385,6 +415,7 @@ function submitSellInvestment(e, invId) {
   }
 
   if (syncCash && totalProceedsTRY > 0) {
+    const feeNote = sellFeeTRY > 0 ? ` (-${sellFeeTRY.toLocaleString('tr-TR')} ₺ komisyon)` : '';
     const tx = {
       id: uid(),
       kind: 'income',
@@ -393,11 +424,11 @@ function submitSellInvestment(e, invId) {
       amount: totalProceedsTRY,
       currency: 'TRY',
       rateToTRY: 1,
-      date: getTodayISO(),
+      date: sellDate,
       category: 'Diğer Gelir',
       bankAccountId: bankId,
       tags: ['yatırım-satışı'],
-      note: `${sellQty}${unitSuffix} × ${sellPrice.toLocaleString('tr-TR')} ₺ • Kâr/Zarar: ${realizedProfitTRY >= 0 ? '+' : ''}${realizedProfitTRY.toLocaleString('tr-TR')} ₺`
+      note: `${sellQty}${unitSuffix} × ${sellPrice.toLocaleString('tr-TR')} ₺${feeNote} • Net Kâr/Zarar: ${realizedProfitTRY >= 0 ? '+' : ''}${realizedProfitTRY.toLocaleString('tr-TR')} ₺`
     };
     appState.data.transactions.unshift(tx);
     applyTxToBankBalance(tx, 1);

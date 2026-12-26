@@ -56,11 +56,11 @@ function getFilteredDailyFlowData(metrics) {
   let pExp = 0;
   let pFees = 0;
   filtered.forEach((t) => {
+    if (Number(t.bankFeeTRY) > 0) pFees += Number(t.bankFeeTRY);
     if (t.kind === 'transfer') return;
     const v = getAmountTRY(t);
     if (t.kind === 'income') pInc += v;
     else if (t.kind === 'expense') pExp += v;
-    if (Number(t.bankFeeTRY) > 0) pFees += Number(t.bankFeeTRY);
   });
 
   const totalAllFees = realized.reduce((sum, t) => sum + Math.max(0, Number(t.bankFeeTRY) || 0), 0);
@@ -137,7 +137,7 @@ function buildFlowTxListHTML(filtered) {
         const amountColor = isTr ? 'kf-text-accent' : isInc ? 'kf-text-emerald' : 'kf-text-danger';
         const amountPrefix = isTr ? '⇄ ' : isInc ? '+' : '-';
         const displayMainAmount =
-          feeTRY > 0 && tx.currency === 'TRY'
+          !isTr && feeTRY > 0 && tx.currency === 'TRY'
             ? formatMoney(Number(tx.amount) + feeTRY, 'TRY')
             : formatMoney(tx.amount, tx.currency);
 
@@ -159,7 +159,9 @@ function buildFlowTxListHTML(filtered) {
             <div class="flex items-center justify-between sm:justify-end gap-2.5">
               <div class="text-left sm:text-right">
                 <div class="font-mono-num font-bold text-sm ${amountColor}">${amountPrefix}${displayMainAmount}</div>
-                ${feeTRY > 0 && tx.currency === 'TRY'
+                ${isTr && feeTRY > 0
+                  ? `<div class="text-[11px] font-mono-num kf-text-amber">+${formatMoney(feeTRY, 'TRY')} transfer komisyonu</div>`
+                  : feeTRY > 0 && tx.currency === 'TRY'
                   ? `<div class="text-[11px] font-mono-num kf-text-muted">${formatMoney(tx.amount, 'TRY')} + ${formatMoney(feeTRY, 'TRY')} komisyon</div>`
                   : tx.currency !== 'TRY'
                   ? `<div class="text-[11px] font-mono-num kf-text-muted">≈ ${fmtDisplay(getAmountTRY(tx))}${feeTRY > 0 ? ` (+${formatMoney(feeTRY, 'TRY')} kom.)` : ''}</div>`
@@ -270,8 +272,9 @@ function toggleFlowTag(tg) { appState.flowActiveTag = appState.flowActiveTag ===
 function clearFlowFilters() {
   appState.flowActiveTag = null;
   appState.flowSelectedDay = null;
+  appState.flowTypeFilter = 'all';
   appState.flowSearch = '';
   const input = document.getElementById('flow-search-input');
   if (input) input.value = '';
-  updateDailyFlowPartial();
+  renderApp();
 }

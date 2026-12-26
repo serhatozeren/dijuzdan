@@ -396,6 +396,8 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
   const canSplit = !isEdit && (kind === 'expense' || kind === 'card_expense');
   const initialEftFeeEnabled = isEdit ? Number(tx.bankFeeTRY) > 0 : true;
   const initialEftFee = isEdit ? Number(tx.bankFeeTRY) || 0 : 8.37;
+  const initialTrFeeEnabled = isEdit && kind === 'transfer' ? Number(tx.bankFeeTRY) > 0 : false;
+  const initialTrFee = isEdit && kind === 'transfer' ? Number(tx.bankFeeTRY) || 0 : 8.37;
   const showBankSelector = shouldShowBankSelectorForKind(kind, banks);
   const isEftFast = kind === 'eft_fast';
 
@@ -450,16 +452,16 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
           <div class="grid grid-cols-3 gap-2.5">
             <div class="col-span-2">
               <label class="block text-xs kf-text-sec mb-1">Tutar (örn: 140+65+30 veya 450/3)</label>
-              <input id="qa-amount" type="text" required value="${tx ? tx.amount : ''}" oninput="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true);" onblur="applyMathInput(); updateSplitPreview(); updateEftFeePreview(true);" placeholder="0,00" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
+              <input id="qa-amount" type="text" required value="${tx ? tx.amount : ''}" oninput="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true); updateTransferFeePreview(true);" onblur="applyMathInput(); updateSplitPreview(); updateEftFeePreview(true); updateTransferFeePreview(true);" placeholder="0,00" class="w-full px-3.5 py-2.5 text-base font-mono-num font-bold kf-input" />
               <div id="qa-math-preview" class="text-[11px] kf-text-accent font-mono-num mt-1 hidden"></div>
             </div>
             <div>
               <label class="block text-xs kf-text-sec mb-1">Birim</label>
-              <select id="qa-curr" onchange="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true);" class="w-full px-3 py-2.5 text-sm font-semibold kf-input">${buildCurrencyOptionsHTML(tx ? tx.currency : 'TRY')}</select>
+              <select id="qa-curr" onchange="previewMathInput(); updateSplitPreview(); updateEftFeePreview(true); updateTransferFeePreview(true);" class="w-full px-3 py-2.5 text-sm font-semibold kf-input">${buildCurrencyOptionsHTML(tx ? tx.currency : 'TRY')}</select>
             </div>
           </div>
 
-          <!-- TRANSFER (VİRMAN) HESAP SEÇİCİLERİ -->
+          <!-- TRANSFER (VİRMAN) HESAP SEÇİCİLERİ + EFT/HAVALE KOMİSYONU -->
           <div id="qa-transfer-wrap" class="${kind === 'transfer' ? '' : 'hidden'} p-3.5 rounded-xl kf-subtle space-y-2.5">
             <div class="text-[11px] kf-text-muted">Gelir/gider grafiklerini etkilemeden iki hesabın arasında anında aktarım yapar.</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -475,6 +477,30 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
                   ${banks.map((b) => `<option value="${b.id}" ${defaultToBank === b.id ? 'selected' : ''}>${escapeHTML(b.name)} (${formatMoney(b.balance, b.currency, true)})</option>`).join('')}
                 </select>
               </div>
+            </div>
+            <div class="pt-2 border-t kf-divider space-y-2">
+              <label class="flex items-start gap-2 cursor-pointer select-none">
+                <input id="qa-transfer-fee-enabled" type="checkbox" ${initialTrFeeEnabled ? 'checked' : ''} onchange="toggleTransferFeeFields(this.checked)" class="mt-0.5 w-4 h-4 rounded shrink-0" />
+                <div class="text-xs">
+                  <div class="font-semibold">EFT / FAST / Havale ücreti kesildi</div>
+                  <div class="text-[11px] kf-text-muted">Komisyon yalnızca gönderen hesaptan düşülür, alıcıya net tutar geçer</div>
+                </div>
+              </label>
+              <div id="qa-transfer-fee-fields" class="${initialTrFeeEnabled ? '' : 'hidden'} flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div class="flex items-center gap-2">
+                  <label for="qa-transfer-fee" class="text-[11px] kf-text-sec font-medium">Komisyon (₺):</label>
+                  <input
+                    id="qa-transfer-fee"
+                    type="text"
+                    value="${initialTrFee.toFixed(2)}"
+                    data-manual="${isEdit && kind === 'transfer' ? '1' : '0'}"
+                    oninput="this.dataset.manual='1'; updateTransferFeePreview(false);"
+                    class="w-24 px-2.5 py-1.5 text-xs font-mono-num font-bold kf-input"
+                  />
+                </div>
+                <span class="text-[10px] kf-text-muted">TCMB 2026: 8,37 / 16,76 / 209,38 ₺</span>
+              </div>
+              <div id="qa-transfer-summary" class="text-[11px] font-mono-num kf-text-sec"></div>
             </div>
           </div>
 
@@ -627,6 +653,7 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
   `;
   if (window.lucide) lucide.createIcons({ nodes: [root] });
   if (isEftFast) updateEftFeePreview(!isEdit);
+  if (kind === 'transfer') updateTransferFeePreview(!isEdit);
   setTimeout(() => document.getElementById('qa-amount')?.focus(), 30);
 }
 
@@ -676,6 +703,41 @@ function updateEftFeePreview(recalcAuto = false) {
 
   const totalTRY = Math.round((amountTRY + feeTRY) * 100) / 100;
   summaryEl.innerHTML = `Hesaptan toplam çıkış: <strong class="kf-text-danger">${formatMoney(totalTRY, 'TRY', true)}</strong> (${formatMoney(amount, curr, true)} + ${formatMoney(feeTRY, 'TRY', true)} komisyon)`;
+}
+
+function toggleTransferFeeFields(checked) {
+  document.getElementById('qa-transfer-fee-fields')?.classList.toggle('hidden', !checked);
+  updateTransferFeePreview(true);
+}
+
+function updateTransferFeePreview(recalcAuto = false) {
+  const kind = document.getElementById('qa-kind')?.value;
+  if (kind !== 'transfer') return;
+
+  const amount = evaluateMathExpression(document.getElementById('qa-amount')?.value) || 0;
+  const curr = document.getElementById('qa-curr')?.value || 'TRY';
+  const amountTRY = amount * getCurrencyRate(curr);
+  const enabled = Boolean(document.getElementById('qa-transfer-fee-enabled')?.checked);
+  const feeEl = document.getElementById('qa-transfer-fee');
+  const summaryEl = document.getElementById('qa-transfer-summary');
+
+  if (recalcAuto && feeEl && feeEl.dataset.manual !== '1') {
+    feeEl.value = calculateDefaultEftFastFeeTRY(amountTRY).toFixed(2);
+  }
+
+  const feeTRY = enabled ? Math.max(0, evaluateMathExpression(feeEl?.value) || 0) : 0;
+  if (!summaryEl) return;
+
+  if (!enabled || feeTRY <= 0) {
+    summaryEl.innerHTML = '';
+    return;
+  }
+  if (amount <= 0) {
+    summaryEl.innerHTML = `Gönderen hesaptan kesilecek komisyon: <strong class="kf-text-amber">${formatMoney(feeTRY, 'TRY', true)}</strong>`;
+    return;
+  }
+  const totalOutTRY = Math.round((amountTRY + feeTRY) * 100) / 100;
+  summaryEl.innerHTML = `Gönderenden çıkış: <strong class="kf-text-danger">${formatMoney(totalOutTRY, 'TRY', true)}</strong> • Alıcıya geçen: <strong class="kf-text-emerald">${formatMoney(amount, curr, true)}</strong>`;
 }
 
 function onQuickAddKindChange() {
@@ -921,10 +983,14 @@ function submitQuickAdd(e, editId) {
   let bankAccountId = document.getElementById('qa-bank')?.value || null;
   let toBankAccountId = null;
   const isEftFast = kind === 'eft_fast';
+  const isTransfer = kind === 'transfer';
   const storedKind = isEftFast ? 'expense' : kind;
   const eftFeeEnabled = isEftFast && Boolean(document.getElementById('qa-eft-fee-enabled')?.checked);
+  const transferFeeEnabled = isTransfer && Boolean(document.getElementById('qa-transfer-fee-enabled')?.checked);
   const bankFeeTRY = eftFeeEnabled
     ? Math.max(0, Math.round((evaluateMathExpression(document.getElementById('qa-eft-fee')?.value) || 0) * 100) / 100)
+    : transferFeeEnabled
+    ? Math.max(0, Math.round((evaluateMathExpression(document.getElementById('qa-transfer-fee')?.value) || 0) * 100) / 100)
     : 0;
 
   if (kind === 'transfer') {
@@ -962,7 +1028,7 @@ function submitQuickAdd(e, editId) {
         ...oldTx,
         kind: storedKind,
         isEftFast: isEftFast || undefined,
-        bankFeeTRY: isEftFast ? bankFeeTRY : undefined,
+        bankFeeTRY: (isEftFast || isTransfer) && bankFeeTRY > 0 ? bankFeeTRY : undefined,
         status: storedKind.startsWith('upcoming') ? 'pending' : 'realized',
         title,
         amount,
@@ -990,7 +1056,7 @@ function submitQuickAdd(e, editId) {
       id: uid(),
       kind: storedKind,
       isEftFast: isEftFast || undefined,
-      bankFeeTRY: isEftFast ? bankFeeTRY : undefined,
+      bankFeeTRY: (isEftFast || isTransfer) && bankFeeTRY > 0 ? bankFeeTRY : undefined,
       status: storedKind.startsWith('upcoming') ? 'pending' : 'realized',
       title,
       amount,
@@ -1034,7 +1100,13 @@ function submitQuickAdd(e, editId) {
           : 'Komisyonsuz EFT/FAST kaydedildi.'
       );
     } else {
-      showToast(kind === 'transfer' ? 'Hesaplar arası transfer tamamlandı.' : 'İşlem kaydedildi.');
+      showToast(
+        kind === 'transfer'
+          ? bankFeeTRY > 0
+            ? `Transfer tamamlandı (+${formatMoney(bankFeeTRY, 'TRY')} komisyon).`
+            : 'Hesaplar arası transfer tamamlandı.'
+          : 'İşlem kaydedildi.'
+      );
     }
   }
 
