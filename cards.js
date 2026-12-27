@@ -97,6 +97,11 @@ function computeCardStats(card) {
       ? Math.round(periodDueTotal * (cardInterestRate / 100) * 100) / 100
       : 0;
 
+  const canResetMinPaid =
+    periodDueTotal > 0 &&
+    card.minPaidMonth === currentMonthKey &&
+    !(baseMinAmount > 0 && paid >= baseMinAmount - 0.01);
+
   return {
     exps,
     activeCount,
@@ -110,6 +115,7 @@ function computeCardStats(card) {
     minPaymentRate,
     minPaymentAmount,
     isMinPaidThisMonth,
+    canResetMinPaid,
     estimatedCarryInterest
   };
 }
@@ -877,8 +883,11 @@ function openPayCardModal(cardId) {
                 <div class="font-mono-num font-bold text-xs sm:text-sm kf-text-accent mt-0.5">${fmtDisplay(st.minPaymentAmount)}</div>
               </button>
             ` : `
-              <div class="p-2.5 rounded-xl kf-subtle text-left opacity-75">
-                <div class="text-[11px] kf-text-muted">Asgari Durumu</div>
+              <div class="p-2.5 rounded-xl kf-subtle text-left ${st.canResetMinPaid ? '' : 'opacity-75'}">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[11px] kf-text-muted">Asgari Durumu</span>
+                  ${st.canResetMinPaid ? `<button type="button" onclick="unmarkCardMinPaidThisMonth('${card.id}')" class="text-[10px] kf-text-muted hover:underline" title="Bu ayın asgari işaretini kaldır">Geri al</button>` : ''}
+                </div>
                 <div class="font-bold text-xs kf-text-emerald mt-0.5">✓ Ödendi</div>
               </div>
             `}
@@ -901,6 +910,16 @@ function openPayCardModal(cardId) {
               <div class="font-mono-num font-bold text-xs sm:text-sm kf-text-emerald mt-0.5">${fmtDisplay(st.usedLimit)}</div>
             </button>
           </div>
+          ${!st.isMinPaidThisMonth && st.periodDueTotal > 0 ? `
+            <div class="mb-4 px-3 py-2.5 rounded-xl kf-subtle flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span class="kf-text-sec leading-snug">Ödemeyi zaten girdin ama asgari uyarısı mı kaldı?</span>
+              <button
+                type="button"
+                onclick="markCardMinPaidThisMonth('${card.id}')"
+                class="px-2.5 py-1.5 rounded-lg kf-badge-emerald font-semibold shrink-0 hover:opacity-85 transition-opacity"
+              >✓ Bu Ay Asgari Ödendi</button>
+            </div>
+          ` : ''}
         `}
 
         <form onsubmit="confirmPayCard(event, '${card.id}')" class="space-y-3.5">
@@ -955,13 +974,25 @@ function openPayCardModal(cardId) {
               </div>
             </label>
 
-            <label class="flex items-start gap-2.5 p-3 rounded-xl kf-subtle cursor-pointer select-none">
-              <input type="radio" name="pc-mode" value="partial" ${defaultMode === 'partial' ? 'checked' : ''} onchange="onPayCardModeChange('${card.id}', 'partial')" class="mt-0.5 shrink-0" />
-              <div class="text-xs">
-                <div class="font-semibold">Diğer / Kısmi Ödeme (Dönemi Kapatma)</div>
-                <div class="kf-text-muted mt-0.5">Taksitleri ilerletmeden sadece girdiğin tutar kadar borcu azaltır.</div>
-              </div>
-            </label>
+            <div class="rounded-xl kf-subtle">
+              <label class="flex items-start gap-2.5 p-3 cursor-pointer select-none">
+                <input type="radio" name="pc-mode" value="partial" ${defaultMode === 'partial' ? 'checked' : ''} onchange="onPayCardModeChange('${card.id}', 'partial')" class="mt-0.5 shrink-0" />
+                <div class="text-xs">
+                  <div class="font-semibold">Diğer / Kısmi Ödeme (Dönemi Kapatma)</div>
+                  <div class="kf-text-muted mt-0.5">Taksitleri ilerletmeden sadece girdiğin tutar kadar borcu azaltır.</div>
+                </div>
+              </label>
+              ${!st.isMinPaidThisMonth && st.periodDueTotal > 0 ? `
+                <div id="pc-partial-min-wrap" class="${defaultMode === 'partial' ? '' : 'hidden'} px-3 pb-3 pt-2 border-t kf-divider">
+                  <label class="flex items-start gap-2 cursor-pointer select-none">
+                    <input id="pc-partial-covers-min" type="checkbox" checked class="mt-0.5 w-3.5 h-3.5 rounded shrink-0" />
+                    <span class="text-[11px] kf-text-sec leading-snug">
+                      <strong class="kf-text-emerald">Bu ödeme bu ayın asgarisinden sayılır</strong> (hatırlatmayı kapat)
+                    </span>
+                  </label>
+                </div>
+              ` : ''}
+            </div>
           </div>
 
           <div class="pt-2 flex justify-end gap-2">
@@ -1003,6 +1034,7 @@ function onPayCardModeChange(cardId, mode) {
       amountEl.select();
     }
   }
+  document.getElementById('pc-partial-min-wrap')?.classList.toggle('hidden', mode !== 'partial');
   syncPayCardPresetHighlight(mode);
 }
 
@@ -1022,6 +1054,7 @@ function onPayCardAmountInput(cardId) {
   if (st.usedLimit > 0 && entered >= st.usedLimit - 0.01) {
     const fullRadio = document.querySelector('input[name="pc-mode"][value="full"]');
     if (fullRadio) fullRadio.checked = true;
+    document.getElementById('pc-partial-min-wrap')?.classList.add('hidden');
     syncPayCardPresetHighlight('full');
   }
 }
@@ -1048,6 +1081,8 @@ function confirmPayCard(e, cardId) {
   pushUndoSnapshot();
 
   const isPartialLike = mode === 'partial' || mode === 'min';
+  const partialCoversMin =
+    mode === 'partial' && Boolean(document.getElementById('pc-partial-covers-min')?.checked);
   const paymentTx = {
     id: uid(),
     kind: 'expense',
@@ -1065,7 +1100,7 @@ function confirmPayCard(e, cardId) {
     category: 'Kart Ödemesi',
     bankAccountId: bankId,
     cardPaymentCardId: isPartialLike ? card.id : null,
-    tags: mode === 'min' ? ['kredi-kartı', 'asgari-ödeme'] : ['kredi-kartı'],
+    tags: mode === 'min' || partialCoversMin ? ['kredi-kartı', 'asgari-ödeme'] : ['kredi-kartı'],
     note:
       mode === 'full'
         ? 'Kartın tüm borcu ve gelecek taksitleri tek seferde kapatıldı'
@@ -1073,6 +1108,8 @@ function confirmPayCard(e, cardId) {
         ? 'Dönem kapatıldı ve taksitler 1 ay ilerletildi'
         : mode === 'min'
         ? `Asgari ödeme (%${formatPercentTR(st.minPaymentRate)}) yapıldı`
+        : partialCoversMin
+        ? 'Kısmi ekstre ödemesi (bu ayın asgarisi karşılandı)'
         : 'Kısmi ekstre ödemesi'
   };
 
@@ -1112,7 +1149,7 @@ function confirmPayCard(e, cardId) {
       card.minPaidMonth = null;
     } else {
       card.paidAmount = newPaid;
-      if (mode === 'min' || (st.minPaymentAmount > 0 && amount >= st.minPaymentAmount - 0.01)) {
+      if (mode === 'min' || partialCoversMin || (st.minPaymentAmount > 0 && amount >= st.minPaymentAmount - 0.01)) {
         card.minPaidMonth = getMonthKey(getTodayISO());
       }
     }
@@ -1128,10 +1165,34 @@ function confirmPayCard(e, cardId) {
       ? `${fmtDisplay(amount)} ödendi, dönem kapatıldı ve taksitler ilerletildi!`
       : mode === 'min'
       ? `${fmtDisplay(amount)} asgari ödeme kaydedildi.`
+      : partialCoversMin
+      ? `${fmtDisplay(amount)} kısmi ödeme kaydedildi, bu ayın asgarisi tamamlandı.`
       : `${fmtDisplay(amount)} kısmi ödeme kaydedildi.`,
     'success',
     { allowUndo: true }
   );
+}
+
+function markCardMinPaidThisMonth(cardId) {
+  const card = appState.data.creditCards.find((c) => c.id === cardId);
+  if (!card) return;
+  pushUndoSnapshot();
+  card.minPaidMonth = getMonthKey(getTodayISO());
+  persist();
+  closeModal();
+  renderApp();
+  showToast(`${card.name} için bu ayın asgari ödemesi tamamlandı olarak işaretlendi.`, 'success', { allowUndo: true });
+}
+
+function unmarkCardMinPaidThisMonth(cardId) {
+  const card = appState.data.creditCards.find((c) => c.id === cardId);
+  if (!card) return;
+  pushUndoSnapshot();
+  card.minPaidMonth = null;
+  persist();
+  closeModal();
+  renderApp();
+  showToast(`${card.name} için asgari ödendi işareti kaldırıldı.`, 'info', { allowUndo: true });
 }
 
 // =============================================================================
