@@ -393,6 +393,12 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
 
   const defaultFromBank = tx?.bankAccountId || banks[0]?.id || '';
   const defaultToBank = tx?.toBankAccountId || banks[1]?.id || banks[0]?.id || '';
+  const savedLastCardId = appState.data?.settings?.lastSelectedCardId;
+  const defaultCardId =
+    (savedLastCardId && cards.some((c) => c.id === savedLastCardId) && savedLastCardId) ||
+    (appState.selectedCardId && cards.some((c) => c.id === appState.selectedCardId) && appState.selectedCardId) ||
+    cards[0]?.id ||
+    '';
   const canSplit = !isEdit && (kind === 'expense' || kind === 'card_expense');
   const initialEftFeeEnabled = isEdit ? Number(tx.bankFeeTRY) > 0 : true;
   const initialEftFee = isEdit ? Number(tx.bankFeeTRY) || 0 : 8.37;
@@ -560,7 +566,7 @@ function openQuickAddModal(editId = null, defaultKind = 'expense') {
           <div id="qa-card-wrap" class="hidden space-y-2.5 p-3 rounded-xl kf-subtle">
             <div>
               <label class="block text-[11px] kf-text-muted mb-1">Kredi Kartı</label>
-              <select id="qa-card-id" class="w-full px-2.5 py-2 text-xs kf-input">${cards.map((c) => `<option value="${c.id}">${escapeHTML(c.name)}</option>`).join('')}</select>
+              <select id="qa-card-id" onchange="onQuickAddCardChange(this.value)" class="w-full px-2.5 py-2 text-xs kf-input">${cards.map((c) => `<option value="${c.id}" ${c.id === defaultCardId ? 'selected' : ''}>${escapeHTML(c.name)}</option>`).join('')}</select>
             </div>
             <label class="flex items-center gap-2 cursor-pointer select-none pt-0.5">
               <input id="qa-card-is-inst" type="checkbox" onchange="document.getElementById('qa-card-inst-fields')?.classList.toggle('hidden', !this.checked)" class="w-4 h-4 rounded" />
@@ -934,6 +940,7 @@ function submitQuickAdd(e, editId) {
       return;
     }
     const cardId = document.getElementById('qa-card-id').value;
+    if (cardId) appState.data.settings.lastSelectedCardId = cardId;
     const isInst = Boolean(document.getElementById('qa-card-is-inst')?.checked);
     const installments = isInst ? (Number(document.getElementById('qa-card-inst')?.value) || 2) : 1;
     const interestRate = isInst ? (parseFloat(String(document.getElementById('qa-card-rate')?.value || '0').replace(',', '.')) || 0) : 0;
@@ -1146,4 +1153,10 @@ function deleteTx(id) {
   persist();
   renderApp();
   showToast('İşlem silindi.', 'info', { allowUndo: true });
+}
+
+function onQuickAddCardChange(cardId) {
+  if (!cardId) return;
+  appState.data.settings.lastSelectedCardId = cardId;
+  persist();
 }

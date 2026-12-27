@@ -185,24 +185,50 @@ function renderCreditCards(container) {
       ` : `
         <!-- KART LİSTESİ -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          ${cards.map((card) => {
+          ${cards.map((card, cardIdx) => {
             const st = statsMap[card.id];
             const isSel = card.id === appState.selectedCardId;
+            const isFirst = cardIdx === 0;
+            const isLast = cardIdx === cards.length - 1;
             const daysToStatement = getDaysUntilDayOfMonth(card.statementDay);
             const daysToDue = getDaysUntilDayOfMonth(card.dueDay);
 
             return `
-              <div onclick="selectCreditCard('${card.id}')" class="kf-card p-5 cursor-pointer transition-all" style="${isSel ? 'outline: 2px solid var(--accent-primary);' : ''}">
+              <div
+                draggable="true"
+                data-card-id="${card.id}"
+                data-selected="${isSel ? '1' : '0'}"
+                onclick="selectCreditCard('${card.id}')"
+                ondragstart="onCardDragStart(event, '${card.id}')"
+                ondragover="onCardDragOver(event)"
+                ondragleave="onCardDragLeave(event)"
+                ondrop="onCardDrop(event, '${card.id}')"
+                ondragend="onCardDragEnd(event)"
+                class="kf-card p-5 cursor-pointer sm:cursor-grab active:cursor-grabbing transition-all"
+                style="${isSel ? 'outline: 2px solid var(--accent-primary);' : ''}"
+                title="Sıralamak için sürükleyip başka bir kartın üzerine bırak"
+              >
                 <!-- GÖRSEL KART TASARIMI -->
                 <div class="rounded-xl p-4 text-white mb-4 shadow-md" style="background: ${getCardGradient(card.theme)};">
-                  <div class="flex items-start justify-between">
-                    <div>
-                      <div class="text-[11px] uppercase tracking-wider opacity-75">${escapeHTML(card.bankName || 'Kredi Kartı')}</div>
-                      <div class="font-bold text-lg mt-0.5">${escapeHTML(card.name)}</div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2 min-w-0">
+                      ${cards.length >= 2 ? `<i data-lucide="grip-vertical" class="hidden sm:block w-4 h-4 mt-1 opacity-65 shrink-0"></i>` : ''}
+                      <div class="min-w-0">
+                        <div class="text-[11px] uppercase tracking-wider opacity-75 truncate">${escapeHTML(card.bankName || 'Kredi Kartı')}</div>
+                        <div class="font-bold text-lg mt-0.5 truncate">${escapeHTML(card.name)}</div>
+                      </div>
                     </div>
-                    <div class="text-right text-xs">
-                      <div class="opacity-80">Akdi Faiz: <strong>%${formatPercentTR(card.interestRate)}</strong></div>
-                      <div class="opacity-80">Taksit Faiz: <strong>%${formatPercentTR(card.installmentInterestRate)}</strong></div>
+                    <div class="flex items-start gap-2 shrink-0">
+                      ${cards.length >= 2 ? `
+                        <div class="flex sm:hidden items-center gap-0.5" onclick="event.stopPropagation()">
+                          <button type="button" onclick="moveCreditCard('${card.id}', -1)" ${isFirst ? 'disabled' : ''} class="p-1 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-30" title="Önceye Taşı"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
+                          <button type="button" onclick="moveCreditCard('${card.id}', 1)" ${isLast ? 'disabled' : ''} class="p-1 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-30" title="Sonraya Taşı"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                      ` : ''}
+                      <div class="text-right text-xs">
+                        <div class="opacity-80">Akdi Faiz: <strong>%${formatPercentTR(card.interestRate)}</strong></div>
+                        <div class="opacity-80">Taksit Faiz: <strong>%${formatPercentTR(card.installmentInterestRate)}</strong></div>
+                      </div>
                     </div>
                   </div>
                   <div class="mt-4">
@@ -312,7 +338,10 @@ function renderCreditCards(container) {
                             <div class="font-mono-num font-bold text-sm ${c.isClosed ? 'kf-text-emerald' : 'kf-text-danger'}">${fmtDisplay(c.totalWithInterest)}</div>
                             ${c.inst > 1 ? `<div class="text-[11px] font-mono-num kf-text-muted">${fmtDisplay(c.monthlyTotal)} / ay</div>` : ''}
                           </div>
-                          <button onclick="deleteCardExpense('${exp.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                          <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick="openCardExpenseModal('${exp.cardId}', '${exp.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                            <button onclick="deleteCardExpense('${exp.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                          </div>
                         </div>
                       </div>
                     `;
@@ -335,9 +364,12 @@ function renderCreditCards(container) {
                               (Anapara ${fmtDisplay(c.monthlyPrincipal)} + Faiz ${fmtDisplay(c.monthlyInterest)})
                             </div>
                           </div>
-                          <div class="text-right">
-                            <div class="text-xs font-mono-num font-bold kf-text-danger">Kalan: ${fmtDisplay(c.remainingTotal)}</div>
-                            <div class="text-[11px] kf-text-muted">${c.remainingInst} taksit kaldı (${c.paidInst}/${c.inst} ödendi)</div>
+                          <div class="flex items-center gap-2.5">
+                            <div class="text-right">
+                              <div class="text-xs font-mono-num font-bold kf-text-danger">Kalan: ${fmtDisplay(c.remainingTotal)}</div>
+                              <div class="text-[11px] kf-text-muted">${c.remainingInst} taksit kaldı (${c.paidInst}/${c.inst} ödendi)</div>
+                            </div>
+                            <button onclick="openCardExpenseModal('${exp.cardId}', '${exp.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost shrink-0">Düzenle</button>
                           </div>
                         </div>
                         <div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--bg-subtle)">
@@ -571,6 +603,9 @@ function deleteCreditCard(id) {
       }
       appState.data.creditCards = appState.data.creditCards.filter((c) => c.id !== id);
       appState.data.cardExpenses = appState.data.cardExpenses.filter((e) => e.cardId !== id);
+      if (appState.data.settings.lastSelectedCardId === id) {
+        appState.data.settings.lastSelectedCardId = appState.data.creditCards[0]?.id || null;
+      }
       persist();
       renderApp();
       showToast('Kredi kartı silindi.', 'info', { allowUndo: true });
@@ -579,73 +614,103 @@ function deleteCreditCard(id) {
 }
 
 // =============================================================================
-// KART HARCAMASI EKLEME MODALI (VARSAYILAN TEK ÇEKİM + TAKSİT KUTUCUĞU)
+// KART HARCAMASI EKLEME / DÜZENLEME MODALI (TEK ÇEKİM + TAKSİT + KART DEĞİŞİMİ)
 // =============================================================================
-function openCardExpenseModal(cardId) {
-  const card = appState.data.creditCards.find((c) => c.id === cardId);
+function openCardExpenseModal(cardId, editId = null) {
+  const exp = editId ? appState.data.cardExpenses.find((e) => e.id === editId) : null;
+  const isEdit = Boolean(exp);
+  const cards = appState.data.creditCards || [];
+  const effectiveCardId = exp?.cardId || cardId;
+  const card = cards.find((c) => c.id === effectiveCardId);
   if (!card) return;
+
+  const baseCats = getCategories('expense');
+  const cats = exp?.category && !baseCats.includes(exp.category) ? [exp.category, ...baseCats] : baseCats;
+  const isInst = isEdit ? (Number(exp.installments) || 1) > 1 : false;
+  const currentInst = isInst ? Number(exp.installments) || 2 : 2;
+  const instOptions = Array.from(new Set([2, 3, 4, 6, 9, 12, ...(isInst ? [currentInst] : [])])).sort((a, b) => a - b);
   const root = document.getElementById('modal-root');
 
   root.innerHTML = `
-    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div class="w-full max-w-md kf-card p-6 shadow-2xl">
+    <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div class="w-full max-w-md kf-card p-6 shadow-2xl my-auto">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="font-bold text-lg">${escapeHTML(card.name)} — Harcama Ekle</h3>
+          <h3 class="font-bold text-lg">${isEdit ? 'Kart Harcamasını Düzenle' : `${escapeHTML(card.name)} — Harcama Ekle`}</h3>
           <button onclick="closeModal()" class="p-1.5 kf-text-muted">✕</button>
         </div>
-        <form onsubmit="saveCardExpense(event, '${card.id}')" class="space-y-3.5">
+        <form onsubmit="saveCardExpense(event, '${effectiveCardId}', '${editId || ''}')" class="space-y-3.5">
+          ${isEdit && cards.length > 1 ? `
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Kredi Kartı</label>
+              <select id="ce-card-id" class="w-full px-3 py-2 text-sm kf-input">
+                ${cards.map((c) => `<option value="${c.id}" ${c.id === effectiveCardId ? 'selected' : ''}>${escapeHTML(c.name)}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
           <div>
             <label class="block text-xs kf-text-sec mb-1">Açıklama</label>
-            <input id="ce-title" type="text" required placeholder="Örn: Market, Kahve, Kulaklık..." class="w-full px-3.5 py-2 text-sm kf-input" />
+            <input id="ce-title" type="text" required value="${exp ? escapeHTML(exp.title) : ''}" placeholder="Örn: Market, Kahve, Kulaklık..." class="w-full px-3.5 py-2 text-sm kf-input" />
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-xs kf-text-sec mb-1">Tutar (₺) — Hesap Makinesi</label>
-              <input id="ce-amount" type="text" required oninput="previewCardExpCalc()" placeholder="1500+300" class="w-full px-3 py-2 text-sm font-mono-num font-bold kf-input" />
+              <input id="ce-amount" type="text" required value="${exp ? exp.principal : ''}" oninput="previewCardExpCalc()" placeholder="1500+300" class="w-full px-3 py-2 text-sm font-mono-num font-bold kf-input" />
             </div>
             <div>
               <label class="block text-xs kf-text-sec mb-1">Tarih</label>
-              <input id="ce-date" type="date" required value="${getTodayISO()}" class="w-full px-3 py-2 text-sm kf-input" />
+              <input id="ce-date" type="date" required value="${exp ? exp.date : getTodayISO()}" class="w-full px-3 py-2 text-sm kf-input" />
             </div>
           </div>
           <div>
             <label class="block text-xs kf-text-sec mb-1">Kategori</label>
-            <select id="ce-cat" class="w-full px-3 py-2 text-sm kf-input">${getCategories('expense').map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('')}</select>
+            <select id="ce-cat" class="w-full px-3 py-2 text-sm kf-input">${cats.map((c) => `<option value="${escapeHTML(c)}" ${exp && exp.category === c ? 'selected' : ''}>${escapeHTML(c)}</option>`).join('')}</select>
           </div>
 
           <div class="p-3 rounded-xl kf-subtle space-y-3">
             <label class="flex items-center gap-2.5 cursor-pointer select-none">
-              <input id="ce-is-inst" type="checkbox" onchange="toggleCardExpInstallment(this.checked)" class="w-4 h-4 rounded" />
+              <input id="ce-is-inst" type="checkbox" ${isInst ? 'checked' : ''} onchange="toggleCardExpInstallment(this.checked)" class="w-4 h-4 rounded" />
               <div class="text-xs">
                 <div class="font-semibold">Taksitli harcama</div>
                 <div class="text-[11px] kf-text-muted">İşaretli değilse tek çekim (faizsiz) olarak işlenir</div>
               </div>
             </label>
 
-            <div id="ce-inst-fields" class="hidden pt-2.5 border-t kf-divider grid grid-cols-2 gap-2.5">
+            <div id="ce-inst-fields" class="${isInst ? '' : 'hidden'} pt-2.5 border-t kf-divider grid grid-cols-2 gap-2.5">
               <div>
                 <label class="block text-[11px] kf-text-sec mb-1">Taksit Sayısı</label>
                 <select id="ce-inst" onchange="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs kf-input">
-                  ${[2, 3, 4, 6, 9, 12].map((n) => `<option value="${n}">${n} Taksit</option>`).join('')}
+                  ${instOptions.map((n) => `<option value="${n}" ${n === currentInst ? 'selected' : ''}>${n} Taksit</option>`).join('')}
                 </select>
               </div>
               <div>
                 <label class="block text-[11px] kf-text-sec mb-1">Aylık Faiz (%)</label>
-                <input id="ce-rate" type="text" value="0" oninput="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs font-mono-num kf-input" />
+                <input id="ce-rate" type="text" value="${exp ? (Number(exp.interestRate) || 0) : 0}" oninput="previewCardExpCalc()" class="w-full px-2.5 py-2 text-xs font-mono-num kf-input" />
               </div>
             </div>
           </div>
 
-          <div id="ce-preview" class="hidden p-3 rounded-xl kf-subtle text-xs space-y-1"></div>
+          <div id="ce-preview" class="${isInst ? '' : 'hidden'} p-3 rounded-xl kf-subtle text-xs space-y-1"></div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Etiketler</label>
+              <input id="ce-tags" type="text" value="${exp ? escapeHTML((exp.tags || []).join(' ')) : ''}" placeholder="#market #taksit" class="w-full px-3 py-2 text-xs kf-input" />
+            </div>
+            <div>
+              <label class="block text-xs kf-text-sec mb-1">Not</label>
+              <input id="ce-note" type="text" value="${exp ? escapeHTML(exp.note || '') : ''}" placeholder="İsteğe bağlı..." class="w-full px-3 py-2 text-xs kf-input" />
+            </div>
+          </div>
 
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold kf-btn-ghost">İptal</button>
-            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">Karta İşle</button>
+            <button type="submit" class="px-5 py-2 rounded-xl text-xs font-semibold kf-btn-primary">${isEdit ? 'Güncelle' : 'Karta İşle'}</button>
           </div>
         </form>
       </div>
     </div>
   `;
+  if (isInst) previewCardExpCalc();
   setTimeout(() => document.getElementById('ce-title')?.focus(), 30);
 }
 
@@ -677,7 +742,7 @@ function previewCardExpCalc() {
   `;
 }
 
-function saveCardExpense(e, cardId) {
+function saveCardExpense(e, cardId, editId = '') {
   e.preventDefault();
   const title = document.getElementById('ce-title').value.trim();
   const principal = evaluateMathExpression(document.getElementById('ce-amount').value);
@@ -686,11 +751,49 @@ function saveCardExpense(e, cardId) {
   const isInst = Boolean(document.getElementById('ce-is-inst')?.checked);
   const installments = isInst ? (Number(document.getElementById('ce-inst')?.value) || 2) : 1;
   const interestRate = isInst ? (parseFloat(String(document.getElementById('ce-rate')?.value || '0').replace(',', '.')) || 0) : 0;
-  if (!title || !principal || principal <= 0) return;
+  const tags = (document.getElementById('ce-tags')?.value || '')
+    .split(/[\s,]+/)
+    .map((t) => t.replace(/^#/, '').trim())
+    .filter(Boolean);
+  const note = document.getElementById('ce-note')?.value.trim() || '';
+  const targetCardId = document.getElementById('ce-card-id')?.value || cardId;
 
+  if (!title || !principal || principal <= 0) {
+    showToast('Lütfen geçerli bir açıklama ve tutar gir.', 'warning');
+    return;
+  }
+
+  appState.data.settings.lastSelectedCardId = targetCardId;
+
+  if (editId) {
+    const exp = appState.data.cardExpenses.find((x) => x.id === editId);
+    if (!exp) return;
+    pushUndoSnapshot();
+    const prevPaid = Math.max(0, Number(exp.paidInstallments) || 0);
+    Object.assign(exp, {
+      cardId: targetCardId,
+      title,
+      category,
+      date,
+      principal,
+      installments,
+      paidInstallments: Math.min(installments, prevPaid),
+      interestRate,
+      tags,
+      note
+    });
+    if (appState.activeTab === 'cards') appState.selectedCardId = targetCardId;
+    persist();
+    closeModal();
+    renderApp();
+    showToast('Kart harcaması güncellendi.', 'success', { allowUndo: true });
+    return;
+  }
+
+  const finalTags = installments > 1 ? Array.from(new Set([...tags, 'taksit'])) : tags;
   appState.data.cardExpenses.unshift({
     id: uid(),
-    cardId,
+    cardId: targetCardId,
     title,
     category,
     date,
@@ -698,8 +801,8 @@ function saveCardExpense(e, cardId) {
     installments,
     paidInstallments: 0,
     interestRate,
-    tags: installments > 1 ? ['taksit'] : [],
-    note: ''
+    tags: finalTags,
+    note
   });
   persist();
   closeModal();
@@ -1029,4 +1132,72 @@ function confirmPayCard(e, cardId) {
     'success',
     { allowUndo: true }
   );
+}
+
+// =============================================================================
+// KREDİ KARTLARI SÜRÜKLE-BIRAK (DRAG & DROP) VE MOBİL SIRALAMA
+// =============================================================================
+function restoreCardDragOutline(el) {
+  if (!el) return;
+  el.style.outline = el.dataset.selected === '1' ? '2px solid var(--accent-primary)' : '';
+  el.style.outlineOffset = '';
+}
+
+function onCardDragStart(e, cardId) {
+  window.__draggedCardId = cardId;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', cardId);
+  }
+  if (e.currentTarget) e.currentTarget.style.opacity = '0.45';
+}
+
+function onCardDragOver(e) {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  if (e.currentTarget) {
+    e.currentTarget.style.outline = '2px dashed var(--accent-primary)';
+    e.currentTarget.style.outlineOffset = '2px';
+  }
+}
+
+function onCardDragLeave(e) {
+  restoreCardDragOutline(e.currentTarget);
+}
+
+function onCardDrop(e, targetCardId) {
+  e.preventDefault();
+  restoreCardDragOutline(e.currentTarget);
+  const draggedId = window.__draggedCardId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : null);
+  window.__draggedCardId = null;
+  if (!draggedId || draggedId === targetCardId) return;
+
+  const list = appState.data.creditCards || [];
+  const fromIdx = list.findIndex((c) => c.id === draggedId);
+  const toIdx = list.findIndex((c) => c.id === targetCardId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+  const [moved] = list.splice(fromIdx, 1);
+  list.splice(toIdx, 0, moved);
+  persist();
+  renderApp();
+}
+
+function onCardDragEnd(e) {
+  window.__draggedCardId = null;
+  if (e.currentTarget) {
+    e.currentTarget.style.opacity = '';
+    restoreCardDragOutline(e.currentTarget);
+  }
+}
+
+function moveCreditCard(cardId, delta) {
+  const list = appState.data.creditCards || [];
+  const idx = list.findIndex((c) => c.id === cardId);
+  const targetIdx = idx + delta;
+  if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
+  const [moved] = list.splice(idx, 1);
+  list.splice(targetIdx, 0, moved);
+  persist();
+  renderApp();
 }

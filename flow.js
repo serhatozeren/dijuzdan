@@ -209,6 +209,7 @@ function buildFlowTxListHTML(filtered) {
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
                 ${isCard ? `
+                  <button onclick="openCardExpenseModal('${tx.cardId}', '${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
                   <button onclick="appState.selectedCardId='${tx.cardId}'; switchTab('cards');" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Karta Git</button>
                 ` : `
                   <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
