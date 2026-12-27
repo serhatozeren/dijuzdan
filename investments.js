@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Yatırım Portföyü Ekranı Modülü (investments.js)
+// DiJüzdan v1.6.3 — Yatırım Portföyü Ekranı Modülü (investments.js)
 // Kasa dışı yatırım varlıkları, altın alt türleri, varlık satışı (nakde çevirme),
 // portföy donut grafiği ve kâr/zarar
 // =============================================================================

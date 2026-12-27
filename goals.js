@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
+// DiJüzdan v1.6.3 — Birikim Hedefleri (Kumbara) Modülü (goals.js)
 // Hedef oluşturma, döviz cinsinden birikim, özel işlem kuru & komisyon desteği,
 // sabitlenmiş TL nakit akışı kaydı ve zorunlu banka hesabı aktarımı
 // =============================================================================

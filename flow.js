@@ -1,11 +1,34 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Günlük Akış Ekranı Modülü (flow.js)
+// DiJüzdan v1.6.3 — Günlük Akış Ekranı Modülü (flow.js)
 // Harcama ısı haritası takvimi, odak kaybetmeyen arama ve filtreleme
 // =============================================================================
 
 function getFilteredDailyFlowData(metrics) {
+  const includeCards = appState.data.settings.includeCardExpensesInAnalytics !== false;
   const realized = appState.data.transactions.filter((t) => t.status === 'realized');
-  const allTags = Array.from(new Set(realized.flatMap((t) => t.tags || []))).slice(0, 12);
+  const cardItems = (appState.data.cardExpenses || []).map((ce) => {
+    const card = (appState.data.creditCards || []).find((c) => c.id === ce.cardId);
+    return {
+      id: ce.id,
+      kind: 'card_expense',
+      isCardExpense: true,
+      cardId: ce.cardId,
+      cardName: card ? card.name : 'Kredi Kartı',
+      installments: Number(ce.installments) || 1,
+      status: 'realized',
+      title: ce.title,
+      amount: Number(ce.principal) || 0,
+      currency: 'TRY',
+      rateToTRY: 1,
+      date: ce.date,
+      category: ce.category || 'Diğer',
+      tags: Array.isArray(ce.tags) ? ce.tags : [],
+      note: ce.note || ''
+    };
+  });
+
+  const combined = [...realized, ...cardItems];
+  const allTags = Array.from(new Set(combined.flatMap((t) => t.tags || []))).slice(0, 12);
 
   const calYear = appState.flowCursor.getFullYear();
   const calMonth = appState.flowCursor.getMonth();
@@ -14,8 +37,16 @@ function getFilteredDailyFlowData(metrics) {
 
   const dailyExpenseMap = {};
   realized.forEach((t) => {
-    if (t.kind === 'expense') dailyExpenseMap[t.date] = (dailyExpenseMap[t.date] || 0) + getAmountTRY(t);
+    if (t.kind === 'expense') {
+      if (includeCards && (t.cardPaymentCardId || t.category === 'Kart Ödemesi')) return;
+      dailyExpenseMap[t.date] = (dailyExpenseMap[t.date] || 0) + getAmountTRY(t);
+    }
   });
+  if (includeCards) {
+    cardItems.forEach((c) => {
+      dailyExpenseMap[c.date] = (dailyExpenseMap[c.date] || 0) + c.amount;
+    });
+  }
 
   const cISO = toISODate(appState.flowCursor);
   const ws = getStartOfWeek(appState.flowCursor);
@@ -25,8 +56,9 @@ function getFilteredDailyFlowData(metrics) {
   const wEndISO = toISODate(we);
   const monthKey = getMonthKey(cISO);
 
-  const filtered = realized
+  const filtered = combined
     .filter((tx) => {
+      if (tx.isCardExpense && !includeCards && appState.flowTypeFilter !== 'card_expense') return false;
       if (appState.flowSelectedDay) {
         if (tx.date !== appState.flowSelectedDay) return false;
       } else if (appState.flowGranularity === 'day') {
@@ -54,10 +86,15 @@ function getFilteredDailyFlowData(metrics) {
 
   let pInc = 0;
   let pExp = 0;
+  let pCardExp = 0;
   let pFees = 0;
   filtered.forEach((t) => {
     if (Number(t.bankFeeTRY) > 0) pFees += Number(t.bankFeeTRY);
     if (t.kind === 'transfer') return;
+    if (t.isCardExpense) {
+      pCardExp += Number(t.amount) || 0;
+      return;
+    }
     const v = getAmountTRY(t);
     if (t.kind === 'income') pInc += v;
     else if (t.kind === 'expense') pExp += v;
@@ -96,10 +133,10 @@ function getFilteredDailyFlowData(metrics) {
     `;
   }
 
-  return { allTags, calYear, calMonth, filtered, pInc, pExp, pFees, totalAllFees, periodTitle, calCells };
+  return { allTags, calYear, calMonth, filtered, pInc, pExp, pCardExp, pFees, totalAllFees, periodTitle, calCells };
 }
 
-function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees = 0, totalAllFees = 0) {
+function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pCardExp = 0, pFees = 0, totalAllFees = 0) {
   const hasActiveFilter = Boolean(appState.flowActiveTag || appState.flowSelectedDay || appState.flowSearch);
 
   return `
@@ -113,7 +150,8 @@ function buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees = 0, t
     ` : ''}
     <div class="pt-2 border-t kf-divider flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
       <span>Gelir: <strong class="kf-text-emerald font-mono-num">+${fmtDisplay(pInc)}</strong></span>
-      <span>Gider: <strong class="kf-text-danger font-mono-num">-${fmtDisplay(pExp)}</strong></span>
+      <span>Nakit/Banka Gider: <strong class="kf-text-danger font-mono-num">-${fmtDisplay(pExp)}</strong></span>
+      ${pCardExp > 0 ? `<span>Kart Harcaması: <strong class="kf-text-amber font-mono-num">-${fmtDisplay(pCardExp)}</strong></span>` : ''}
       <span>Net: <strong class="font-mono-num ${pInc - pExp >= 0 ? 'kf-text-accent' : 'kf-text-danger'}">${fmtDisplay(pInc - pExp)}</strong></span>
       ${pFees > 0 || totalAllFees > 0 ? `<span>Banka Komisyonu: <strong class="kf-text-amber font-mono-num">-${fmtDisplay(pFees)}</strong>${totalAllFees > pFees ? ` <span class="kf-text-muted">(Genel: -${fmtDisplay(totalAllFees)})</span>` : ''}</span>` : ''}
       <span class="ml-auto kf-text-muted">${filtered.length} kayıt</span>
@@ -131,10 +169,11 @@ function buildFlowTxListHTML(filtered) {
       ${filtered.map((tx) => {
         const isInc = tx.kind === 'income';
         const isTr = tx.kind === 'transfer';
+        const isCard = Boolean(tx.isCardExpense);
         const feeTRY = Math.max(0, Number(tx.bankFeeTRY) || 0);
         const fromBankName = tx.bankAccountId ? appState.data.bankAccounts.find((b) => b.id === tx.bankAccountId)?.name : '';
         const toBankName = tx.toBankAccountId ? appState.data.bankAccounts.find((b) => b.id === tx.toBankAccountId)?.name : '';
-        const amountColor = isTr ? 'kf-text-accent' : isInc ? 'kf-text-emerald' : 'kf-text-danger';
+        const amountColor = isTr ? 'kf-text-accent' : isCard ? 'kf-text-amber' : isInc ? 'kf-text-emerald' : 'kf-text-danger';
         const amountPrefix = isTr ? '⇄ ' : isInc ? '+' : '-';
         const displayMainAmount =
           !isTr && feeTRY > 0 && tx.currency === 'TRY'
@@ -146,12 +185,13 @@ function buildFlowTxListHTML(filtered) {
             <div>
               <div class="font-medium text-sm flex items-center gap-2 flex-wrap">
                 <span>${escapeHTML(tx.title)}</span>
+                ${isCard ? `<span class="text-[10px] px-1.5 py-0.5 rounded-md kf-badge-amber font-semibold">Kredi Kartı${tx.installments > 1 ? ` • ${tx.installments} Taksit` : ''}</span>` : ''}
                 ${tx.isEftFast ? '<span class="text-[10px] px-1.5 py-0.5 rounded-md kf-badge-amber font-semibold">EFT / FAST</span>' : ''}
                 <span class="text-[11px] px-2 py-0.5 rounded-md ${isTr ? 'kf-badge-accent font-semibold' : 'kf-subtle kf-text-sec'}">${isTr ? 'Transfer' : escapeHTML(tx.category)}</span>
               </div>
               <div class="text-xs kf-text-muted mt-1 flex flex-wrap gap-2">
                 <span>${formatDateTR(tx.date)}</span>
-                ${isTr && fromBankName && toBankName ? `<span>• ${escapeHTML(fromBankName)} → ${escapeHTML(toBankName)}</span>` : fromBankName ? `<span>• ${escapeHTML(fromBankName)}</span>` : ''}
+                ${isCard ? `<span>• ${escapeHTML(tx.cardName)}</span>` : isTr && fromBankName && toBankName ? `<span>• ${escapeHTML(fromBankName)} → ${escapeHTML(toBankName)}</span>` : fromBankName ? `<span>• ${escapeHTML(fromBankName)}</span>` : ''}
                 ${tx.note ? `<span>• ${escapeHTML(tx.note)}</span>` : ''}
                 ${(tx.tags || []).map((tg) => `<span class="kf-text-accent">#${escapeHTML(tg)}</span>`).join('')}
               </div>
@@ -168,8 +208,12 @@ function buildFlowTxListHTML(filtered) {
                   : ''}
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
-                <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                ${isCard ? `
+                  <button onclick="appState.selectedCardId='${tx.cardId}'; switchTab('cards');" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Karta Git</button>
+                ` : `
+                  <button onclick="openQuickAddModal('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-btn-ghost">Düzenle</button>
+                  <button onclick="deleteTx('${tx.id}')" class="px-2.5 py-1.5 rounded-lg text-xs kf-badge-danger">Sil</button>
+                `}
               </div>
             </div>
           </div>
@@ -189,15 +233,15 @@ function updateDailyFlowPartial() {
   }
 
   const metrics = computeMetrics();
-  const { allTags, filtered, pInc, pExp, pFees, totalAllFees, periodTitle } = getFilteredDailyFlowData(metrics);
+  const { allTags, filtered, pInc, pExp, pCardExp, pFees, totalAllFees, periodTitle } = getFilteredDailyFlowData(metrics);
 
   if (periodLabelEl) periodLabelEl.textContent = periodTitle;
-  summaryEl.innerHTML = buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees, totalAllFees);
+  summaryEl.innerHTML = buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pCardExp, pFees, totalAllFees);
   listEl.innerHTML = buildFlowTxListHTML(filtered);
 }
 
 function renderDailyFlow(container, metrics) {
-  const { allTags, calYear, calMonth, filtered, pInc, pExp, pFees, totalAllFees, periodTitle, calCells } = getFilteredDailyFlowData(metrics);
+  const { allTags, calYear, calMonth, filtered, pInc, pExp, pCardExp, pFees, totalAllFees, periodTitle, calCells } = getFilteredDailyFlowData(metrics);
 
   container.innerHTML = `
     <div class="space-y-5">
@@ -237,13 +281,13 @@ function renderDailyFlow(container, metrics) {
         <div class="flex flex-col sm:flex-row gap-3">
           <input id="flow-search-input" type="text" value="${escapeHTML(appState.flowSearch)}" oninput="setFlowSearch(this.value)" placeholder="Açıklama, tutar, kategori veya #etiket ara..." class="flex-1 px-4 py-2 text-sm kf-input" />
           <div class="flex flex-wrap items-center gap-1.5">
-            ${[['all', 'Tümü'], ['income', 'Gelir'], ['expense', 'Gider'], ['eft_fast', 'EFT/FAST'], ['transfer', 'Transfer']].map(([id, lbl]) => `
+            ${[['all', 'Tümü'], ['income', 'Gelir'], ['expense', 'Gider'], ['card_expense', 'Kart'], ['eft_fast', 'EFT/FAST'], ['transfer', 'Transfer']].map(([id, lbl]) => `
               <button onclick="setFlowTypeFilter('${id}')" class="px-3 py-2 rounded-xl text-xs font-medium border kf-divider" style="${appState.flowTypeFilter === id ? 'background: var(--accent-primary); color: #fff; border-color: var(--accent-primary);' : 'color: var(--text-secondary);'}">${lbl}</button>
             `).join('')}
           </div>
         </div>
         <div id="flow-filter-summary" class="space-y-3">
-          ${buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pFees, totalAllFees)}
+          ${buildFlowTagsAndSummaryHTML(allTags, filtered, pInc, pExp, pCardExp, pFees, totalAllFees)}
         </div>
       </div>
 

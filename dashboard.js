@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
+// DiJüzdan v1.6.3 — Durum (Dashboard) Ekranı Modülü (dashboard.js)
 // 12 aylık gelir/gider grafiği, kategori dağılımı, yaklaşan ödeme uyarıları,
 // aylık içgörüler, banka hesapları, "Alırsam Ne Olur?" simülatörü ve
 // Tek Tıkla Aylık Finansal Karne (PDF / Yazdır)
@@ -300,18 +300,41 @@ function renderDashboard(container, metrics) {
   const selMonth = months12[appState.selectedMonthIndex] || months12[9];
   const maxBarVal = Math.max(1000, ...months12.flatMap((m) => [m.inc, m.exp]));
 
-  // Seçili ayın kategori harcamaları (transferler hariç)
+  // Seçili ayın kategori harcamaları (transferler hariç; kart harcamaları dahildeyse Kart Ödemesi çifte sayılmaz)
+  const includeCardsInDonut = settings.includeCardExpensesInAnalytics !== false;
   const catMap = {};
   transactions.forEach((tx) => {
     if (tx.status === 'realized' && tx.kind === 'expense' && getMonthKey(tx.date) === selMonth.key) {
+      if (includeCardsInDonut && (tx.cardPaymentCardId || tx.category === 'Kart Ödemesi')) return;
       catMap[tx.category] = (catMap[tx.category] || 0) + getAmountTRY(tx);
     }
   });
+  if (includeCardsInDonut) {
+    (appState.data.cardExpenses || []).forEach((ce) => {
+      if (getMonthKey(ce.date) !== selMonth.key) return;
+      const catName = ce.category || 'Diğer';
+      catMap[catName] = (catMap[catName] || 0) + (Number(ce.principal) || 0);
+    });
+  }
   const catList = Object.entries(catMap)
     .map(([name, valueTRY]) => ({ name, valueTRY, limitTRY: categoryLimits[name] || 0 }))
     .sort((a, b) => b.valueTRY - a.valueTRY);
   const totalCatTRY = catList.reduce((s, c) => s + c.valueTRY, 0);
   const catCenter = formatDonutCenter(totalCatTRY);
+
+  // Seçili ayın gelir kategorileri dağılımı (transferler hariç; Aylık Gelir/Gider ile birebir eşleşir)
+  const incMap = {};
+  transactions.forEach((tx) => {
+    if (tx.status === 'realized' && tx.kind === 'income' && getMonthKey(tx.date) === selMonth.key) {
+      const catName = tx.category || 'Diğer Gelir';
+      incMap[catName] = (incMap[catName] || 0) + getAmountTRY(tx);
+    }
+  });
+  const incList = Object.entries(incMap)
+    .map(([name, valueTRY]) => ({ name, valueTRY }))
+    .sort((a, b) => b.valueTRY - a.valueTRY);
+  const totalIncTRY = incList.reduce((s, c) => s + c.valueTRY, 0);
+  const incCenter = formatDonutCenter(totalIncTRY);
 
   // Demo verileri aktifse tek dokunuşla temizleme bandı
   const demoBannerHTML = settings.isDemoData
@@ -439,7 +462,7 @@ function renderDashboard(container, metrics) {
           onmouseenter="onMonthBarHover(event, ${m.idx})"
           onmousemove="moveGlassTooltip(event)"
           onmouseleave="hideGlassTooltip()"
-          class="month-bar-col shrink-0 w-[86px] px-2.5 pt-3 pb-2 rounded-xl flex flex-col items-center cursor-pointer"
+          class="month-bar-col flex-1 min-w-[78px] px-2.5 pt-3 pb-2 rounded-xl flex flex-col items-center cursor-pointer"
           style="${isSel ? 'background-color: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-primary);' : ''}"
         >
           <div class="w-full h-36 flex items-end justify-center gap-1.5">
@@ -481,9 +504,39 @@ function renderDashboard(container, metrics) {
     })
     .join('');
 
+  let incCumPct = 0;
+  const incDonutSlicesHTML = incList
+    .map((c, idx) => {
+      const share = totalIncTRY > 0 ? c.valueTRY / totalIncTRY : 0;
+      if (share <= 0) return '';
+      const startFrac = incCumPct;
+      const endFrac = incCumPct + share;
+      incCumPct = endFrac;
+      const sliceColor = getCategoryColor(c.name, idx);
+      const dPath = buildDonutArcPath(60, 60, 40, startFrac, endFrac);
+      return `
+        <path
+          class="donut-slice cursor-pointer"
+          data-donut-idx="${idx}"
+          d="${dPath}"
+          fill="none"
+          stroke="${sliceColor}"
+          stroke-width="16"
+          pointer-events="stroke"
+          onclick="openCategoryInDailyFlow(${idx}, 'income')"
+          onmouseenter="onDonutHover(event, 'inc', ${idx})"
+          onmousemove="moveGlassTooltip(event)"
+          onmouseleave="onDonutLeave('inc')"
+        />
+      `;
+    })
+    .join('');
+
   window.__dashMonths12 = months12;
   window.__dashCatList = catList;
   window.__dashCatTotal = totalCatTRY;
+  window.__dashIncList = incList;
+  window.__dashIncTotal = totalIncTRY;
   window.__dashSelMonthKey = selMonth.key;
 
   const ratioPct = selMonth.inc > 0 ? Math.round((selMonth.exp / selMonth.inc) * 100) : 0;
@@ -544,9 +597,8 @@ function renderDashboard(container, metrics) {
       ${savingsSectionHTML}
       ${buildNetWorthTimelineHTML(months12, metrics)}
 
-      <!-- AYLIK GELİR / GİDER DENGESİ + KATEGORİ DAĞILIMI -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div class="lg:col-span-7 kf-card p-5 flex flex-col justify-between">
+      <!-- AYLIK GELİR / GİDER DENGESİ -->
+      <div class="kf-card p-5 flex flex-col justify-between">
           <div>
             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
@@ -593,9 +645,17 @@ function renderDashboard(container, metrics) {
           </div>
         </div>
 
-        <!-- KATEGORİ DAĞILIMI -->
-        <div class="lg:col-span-5 kf-card p-5 flex flex-col">
-          <h3 class="font-semibold text-base mb-0.5">Kategori Dağılımı</h3>
+      <!-- GİDER & GELİR DAĞILIMI (DONUT GRAFİKLERİ) -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- GİDER DAĞILIMI -->
+        <div class="kf-card p-5 flex flex-col">
+          <div class="flex items-start justify-between gap-2 mb-0.5">
+            <h3 class="font-semibold text-base">Gider Dağılımı</h3>
+            <label class="flex items-center gap-1.5 text-[11px] kf-text-sec cursor-pointer select-none shrink-0" title="Kredi kartı harcamalarını kategori dağılımına dahil et (kart ödemeleri çifte sayılmaz)">
+              <input type="checkbox" ${includeCardsInDonut ? 'checked' : ''} onchange="toggleIncludeCardExpenses(this.checked)" class="w-3.5 h-3.5 rounded" />
+              <span>Kart dahil</span>
+            </label>
+          </div>
           <p class="text-xs kf-text-muted mb-4">${selMonth.fullLabel} • Detay için dilime veya satıra tıkla</p>
 
           ${catList.length === 0 ? '<div class="flex-1 flex items-center justify-center text-sm kf-text-muted py-10">Bu ay gerçekleşen gider kaydı yok.</div>' : `
@@ -614,12 +674,12 @@ function renderDashboard(container, metrics) {
                 return `
                   <div
                     data-legend-idx="${idx}"
-                    onclick="openCategoryInDailyFlow(${idx})"
+                    onclick="openCategoryInDailyFlow(${idx}, 'expense')"
                     onmouseenter="onDonutHover(event, 'cat', ${idx})"
                     onmousemove="moveGlassTooltip(event)"
                     onmouseleave="onDonutLeave('cat')"
                     class="donut-legend-row p-1.5 rounded-lg space-y-1 cursor-pointer"
-                    title="Günlük Akış'ta bu kategoriyi filtrele"
+                    title="Günlük Akış'ta bu gider kategorisini filtrele"
                   >
                     <div class="flex items-center justify-between text-xs gap-2">
                       <div class="flex items-center gap-2 min-w-0">
@@ -630,6 +690,55 @@ function renderDashboard(container, metrics) {
                       <span class="font-mono-num font-semibold shrink-0">${fmtDisplay(c.valueTRY)}</span>
                     </div>
                     ${hasLimit ? `<div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--bg-subtle)"><div class="h-full rounded-full" style="width:${pct}%; background:${exceeded ? 'var(--accent-danger)' : pct > 80 ? 'var(--accent-amber)' : 'var(--accent-emerald)'}"></div></div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <!-- GELİR DAĞILIMI -->
+        <div class="kf-card p-5 flex flex-col">
+          <div class="flex items-start justify-between gap-2 mb-0.5">
+            <h3 class="font-semibold text-base">Gelir Dağılımı</h3>
+            <span class="px-2 py-0.5 rounded-md kf-badge-emerald text-[11px] font-semibold shrink-0">${incList.length} kaynak</span>
+          </div>
+          <p class="text-xs kf-text-muted mb-4">${selMonth.fullLabel} • Detay için dilime veya satıra tıkla</p>
+
+          ${incList.length === 0 ? '<div class="flex-1 flex items-center justify-center text-sm kf-text-muted py-10">Bu ay gerçekleşen gelir kaydı yok.</div>' : `
+            <div class="relative flex items-center justify-center my-2 mb-5">
+              <svg id="inc-donut-svg" viewBox="6 6 108 108" class="w-52 h-52 -rotate-90">${incDonutSlicesHTML}</svg>
+              <div id="inc-donut-center" class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-10">
+                <span class="text-[11px] kf-text-muted uppercase tracking-wide">Toplam</span>
+                <span class="${incCenter.sizeClass} font-bold font-mono-num kf-text-emerald mt-0.5 leading-tight">${incCenter.text}</span>
+              </div>
+            </div>
+            <div class="space-y-2 overflow-y-auto max-h-52 pr-1">
+              ${incList.map((c, idx) => {
+                const sharePct = totalIncTRY > 0 ? ((c.valueTRY / totalIncTRY) * 100).toFixed(1) : '0';
+                const barPct = totalIncTRY > 0 ? Math.min(100, Math.round((c.valueTRY / totalIncTRY) * 100)) : 0;
+                const rowColor = getCategoryColor(c.name, idx);
+                return `
+                  <div
+                    data-legend-idx="${idx}"
+                    onclick="openCategoryInDailyFlow(${idx}, 'income')"
+                    onmouseenter="onDonutHover(event, 'inc', ${idx})"
+                    onmousemove="moveGlassTooltip(event)"
+                    onmouseleave="onDonutLeave('inc')"
+                    class="donut-legend-row p-1.5 rounded-lg space-y-1 cursor-pointer"
+                    title="Günlük Akış'ta bu gelir kategorisini filtrele"
+                  >
+                    <div class="flex items-center justify-between text-xs gap-2">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${rowColor}"></span>
+                        <span class="font-medium truncate">${escapeHTML(c.name)}</span>
+                        <span class="text-[10px] font-mono-num kf-text-muted shrink-0">%${sharePct}</span>
+                      </div>
+                      <span class="font-mono-num font-semibold kf-text-emerald shrink-0">+${fmtDisplay(c.valueTRY)}</span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--bg-subtle)">
+                      <div class="h-full rounded-full" style="width:${barPct}%; background:${rowColor}"></div>
+                    </div>
                   </div>
                 `;
               }).join('')}
@@ -1304,14 +1413,43 @@ function onMonthBarHover(event, idx) {
   );
 }
 
+function getDonutScopeConfig(scope) {
+  if (scope === 'cat') {
+    return {
+      list: window.__dashCatList,
+      total: window.__dashCatTotal,
+      svgId: 'cat-donut-svg',
+      centerId: 'cat-donut-center',
+      isDashboardCat: true,
+      isIncome: false
+    };
+  }
+  if (scope === 'inc') {
+    return {
+      list: window.__dashIncList,
+      total: window.__dashIncTotal,
+      svgId: 'inc-donut-svg',
+      centerId: 'inc-donut-center',
+      isDashboardCat: true,
+      isIncome: true
+    };
+  }
+  return {
+    list: window.__invPieList,
+    total: window.__invPieTotal,
+    svgId: 'inv-donut-svg',
+    centerId: 'inv-donut-center',
+    isDashboardCat: false,
+    isIncome: false
+  };
+}
+
 function onDonutHover(event, scope, idx) {
-  const isCat = scope === 'cat';
-  const list = isCat ? window.__dashCatList : window.__invPieList;
-  const total = isCat ? window.__dashCatTotal : window.__invPieTotal;
-  const item = list?.[idx];
+  const cfg = getDonutScopeConfig(scope);
+  const item = cfg.list?.[idx];
   if (!item) return;
 
-  const svg = document.getElementById(isCat ? 'cat-donut-svg' : 'inv-donut-svg');
+  const svg = document.getElementById(cfg.svgId);
   if (svg) {
     svg.querySelectorAll('.donut-slice').forEach((el) => {
       const i = Number(el.dataset.donutIdx);
@@ -1320,21 +1458,21 @@ function onDonutHover(event, scope, idx) {
     });
   }
 
-  const center = document.getElementById(isCat ? 'cat-donut-center' : 'inv-donut-center');
-  const val = isCat ? item.valueTRY : item.val;
-  const sharePct = total > 0 ? ((val / total) * 100).toFixed(1) : '0';
+  const center = document.getElementById(cfg.centerId);
+  const val = cfg.isDashboardCat ? item.valueTRY : item.val;
+  const sharePct = cfg.total > 0 ? ((val / cfg.total) * 100).toFixed(1) : '0';
   if (center) {
     center.innerHTML = `
       <span class="text-[11px] kf-text-muted truncate max-w-[110px]">${escapeHTML(item.name)}</span>
-      <span class="text-base font-bold font-mono-num mt-0.5">%${sharePct}</span>
+      <span class="text-base font-bold font-mono-num ${cfg.isIncome ? 'kf-text-emerald' : ''} mt-0.5">%${sharePct}</span>
     `;
   }
 
   const limitInfo =
-    isCat && item.limitTRY > 0
+    scope === 'cat' && item.limitTRY > 0
       ? `<div class="flex justify-between gap-4 border-t kf-divider pt-1 mt-1"><span class="kf-text-sec">Limit:</span><strong class="${item.valueTRY > item.limitTRY ? 'kf-text-danger' : 'kf-text-emerald'}">${fmtDisplay(item.limitTRY)}</strong></div>`
       : '';
-  const dotColor = isCat ? getCategoryColor(item.name, idx) : CHART_COLORS[idx % CHART_COLORS.length];
+  const dotColor = cfg.isDashboardCat ? getCategoryColor(item.name, idx) : CHART_COLORS[idx % CHART_COLORS.length];
 
   showGlassTooltip(
     event,
@@ -1344,8 +1482,8 @@ function onDonutHover(event, scope, idx) {
         <span>${escapeHTML(item.name)}</span>
       </div>
       <div class="space-y-1 text-[11px] font-mono-num">
-        <div class="flex justify-between gap-4"><span class="kf-text-sec">Tutar:</span><strong>${fmtDisplay(val)}</strong></div>
-        <div class="flex justify-between gap-4"><span class="kf-text-sec">Pay:</span><strong class="kf-text-accent">%${sharePct}</strong></div>
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Tutar:</span><strong class="${cfg.isIncome ? 'kf-text-emerald' : ''}">${cfg.isIncome ? '+' : ''}${fmtDisplay(val)}</strong></div>
+        <div class="flex justify-between gap-4"><span class="kf-text-sec">Pay:</span><strong class="${cfg.isIncome ? 'kf-text-emerald' : 'kf-text-accent'}">%${sharePct}</strong></div>
         ${limitInfo}
       </div>
     `
@@ -1354,21 +1492,20 @@ function onDonutHover(event, scope, idx) {
 
 function onDonutLeave(scope) {
   hideGlassTooltip();
-  const isCat = scope === 'cat';
-  const svg = document.getElementById(isCat ? 'cat-donut-svg' : 'inv-donut-svg');
+  const cfg = getDonutScopeConfig(scope);
+  const svg = document.getElementById(cfg.svgId);
   if (svg) {
     svg.querySelectorAll('.donut-slice').forEach((el) => {
       el.style.opacity = '1';
       el.style.strokeWidth = '16';
     });
   }
-  const center = document.getElementById(isCat ? 'cat-donut-center' : 'inv-donut-center');
-  const total = isCat ? window.__dashCatTotal : window.__invPieTotal;
-  const formatted = formatDonutCenter(total || 0);
+  const center = document.getElementById(cfg.centerId);
+  const formatted = formatDonutCenter(cfg.total || 0);
   if (center) {
     center.innerHTML = `
       <span class="text-[11px] kf-text-muted uppercase tracking-wide">Toplam</span>
-      <span class="${formatted.sizeClass} font-bold font-mono-num mt-0.5 leading-tight">${formatted.text}</span>
+      <span class="${formatted.sizeClass} font-bold font-mono-num ${cfg.isIncome ? 'kf-text-emerald' : ''} mt-0.5 leading-tight">${formatted.text}</span>
     `;
   }
 }
@@ -1479,8 +1616,9 @@ function moveBankAccount(bankId, delta) {
   renderApp();
 }
 
-function openCategoryInDailyFlow(catIdx) {
-  const item = window.__dashCatList?.[catIdx];
+function openCategoryInDailyFlow(catIdx, kind = 'expense') {
+  const isIncome = kind === 'income';
+  const item = (isIncome ? window.__dashIncList : window.__dashCatList)?.[catIdx];
   if (!item) return;
   const monthKey = window.__dashSelMonthKey || getMonthKey(getTodayISO());
   const [y, m] = monthKey.split('-').map(Number);
@@ -1490,8 +1628,18 @@ function openCategoryInDailyFlow(catIdx) {
   appState.flowGranularity = 'month';
   appState.flowCursor = new Date(y, m - 1, 15);
   appState.flowSelectedDay = null;
-  appState.flowTypeFilter = 'expense';
+  appState.flowTypeFilter = isIncome
+    ? 'income'
+    : appState.data.settings.includeCardExpensesInAnalytics !== false
+    ? 'all'
+    : 'expense';
   appState.flowActiveTag = null;
   appState.flowSearch = item.name;
+  renderApp();
+}
+
+function toggleIncludeCardExpenses(checked) {
+  appState.data.settings.includeCardExpensesInAnalytics = Boolean(checked);
+  persist();
   renderApp();
 }

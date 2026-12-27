@@ -1,5 +1,5 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Çekirdek Motoru (core.js)
+// DiJüzdan v1.6.3 — Çekirdek Motoru (core.js)
 // Hesap makinesi, formatlama, Gizlilik Modu, Geri Al (Undo), PWA kurulumu,
 // Supabase Auth / Şifre Sıfırlama, Tam İzole Depolama, Canlı Senkronizasyon,
 // Çevrimdışı Destek (Service Worker), Grafik Dışına Dokununca Kapatma,
@@ -571,6 +571,7 @@ function createSampleData() {
     showBankAccounts: true,
     syncCashWithBanks: true,
     hideEmptyBanks: false,
+    includeCardExpensesInAnalytics: true,
     showSavingsGoals: true,
     showNetWorthTimeline: true,
     showLoans: true,
@@ -629,6 +630,7 @@ function normalizeData(parsed) {
       showBankAccounts: parsed.settings?.showBankAccounts !== false,
       syncCashWithBanks: parsed.settings?.syncCashWithBanks !== false,
       hideEmptyBanks: Boolean(parsed.settings?.hideEmptyBanks),
+      includeCardExpensesInAnalytics: parsed.settings?.includeCardExpensesInAnalytics !== false,
       showSavingsGoals: parsed.settings?.showSavingsGoals !== false,
       showNetWorthTimeline: parsed.settings?.showNetWorthTimeline !== false,
       showLoans: parsed.settings?.showLoans !== false,
@@ -2086,11 +2088,13 @@ function onPinKeypadPress(digit) {
 }
 
 function onPinKeypadBackspace() {
+  if (!pinLockScreenBuffer.length || pinLockScreenBuffer.length >= 4) return;
   pinLockScreenBuffer = pinLockScreenBuffer.slice(0, -1);
   renderPinLockScreen();
 }
 
 function onPinKeypadClear() {
+  if (!pinLockScreenBuffer.length || pinLockScreenBuffer.length >= 4) return;
   pinLockScreenBuffer = '';
   renderPinLockScreen();
 }
@@ -2432,6 +2436,7 @@ function handleOutsideChartDismiss(e) {
   }
   if (typeof onDonutLeave === 'function') {
     onDonutLeave('cat');
+    onDonutLeave('inc');
     onDonutLeave('inv');
   } else {
     hideGlassTooltip();
@@ -2673,6 +2678,28 @@ document.addEventListener('keydown', (e) => {
   const isInput = tag === 'input' || tag === 'textarea' || tag === 'select';
   const modalRoot = document.getElementById('modal-root');
   const modalOpen = modalRoot && modalRoot.innerHTML.trim() !== '';
+
+  const pinScreen = document.getElementById('pin-lock-screen');
+  const pinVisible = isPinLockActive() && pinScreen && !pinScreen.classList.contains('hidden');
+  if (pinVisible) {
+    if (modalOpen) {
+      if (e.key === 'Escape') closeModal();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[0-9]$/.test(e.key)) {
+      e.preventDefault();
+      onPinKeypadPress(e.key);
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      onPinKeypadBackspace();
+    } else if (e.key === 'Delete' || e.key === 'Escape') {
+      e.preventDefault();
+      onPinKeypadClear();
+    }
+    return;
+  }
+
   const appVisible = !document.getElementById('app-shell')?.classList.contains('hidden');
   if (!appVisible) return;
 

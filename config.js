@@ -1,10 +1,10 @@
 // =============================================================================
-// DiJüzdan v1.6.2 — Yapılandırma ve Sabitler (config.js)
+// DiJüzdan v1.6.3 — Yapılandırma ve Sabitler (config.js)
 // Bu dosyaya Supabase Publishable/Anon anahtarını BİR KERE yapıştırman yeterli.
 // İleride diğer dosyaları güncellediğinde bu dosyaya tekrar dokunman gerekmez.
 // =============================================================================
 
-const APP_VERSION = 'v1.6.2';
+const APP_VERSION = 'v1.6.3';
 
 // Supabase Proje Bağlantı Bilgileri
 const SUPABASE_URL = 'https://lmsaycconusszdnyhrkz.supabase.co';
